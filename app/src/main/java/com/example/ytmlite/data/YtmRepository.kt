@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeMusicSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 data class TrackItem(
@@ -28,7 +28,7 @@ object YtmRepository {
 
         val extractor = ServiceList.YouTube.getSearchExtractor(
             trimmed,
-            listOf(YoutubeMusicSearchQueryHandlerFactory.MUSIC_SONGS),
+            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
             ""
         )
         extractor.fetchPage()
