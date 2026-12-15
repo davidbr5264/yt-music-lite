@@ -38,4 +38,6 @@ Go to **Settings → Secrets and variables → Actions → New repository secret
 - `KEY_PASSWORD`: Your key password
 
 ### 4. Trigger Build
-Push to `main` (or trigger **Build Signed Release APK** manually in the **Actions** tab) and download `ytm-personal-release` from the workflow artifacts.
+Push to `main` (or trigger **Build Signed Release APK** manually in the **Actions** tab) and download the architecture-specific signed APKs from the workflow artifacts:
+- `ytm-personal-armeabi-v7a-release` (`app-armeabi-v7a-release.apk` for 32-bit ARMv7 devices)
+- `ytm-personal-arm64-v8a-release` (`app-arm64-v8a-release.apk` for 64-bit ARMv8 devices)

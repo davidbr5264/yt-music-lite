@@ -1,4 +1,4 @@
-name: Build Signed Release APK
+name: Build Signed Release APKs
 
 on:
   push:
@@ -28,15 +28,21 @@ jobs:
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "${{ runner.temp }}/release.jks"
           echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> $GITHUB_ENV
 
-      - name: Build Signed Release APK
+      - name: Build Signed Split Release APKs
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease
 
-      - name: Upload Release APK
+      - name: Upload armeabi-v7a (ARMv7) Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ytm-personal-release
-          path: app/build/outputs/apk/release/app-release.apk
+          name: ytm-personal-armeabi-v7a-release
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+
+      - name: Upload arm64-v8a (ARMv8) Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytm-personal-arm64-v8a-release
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
