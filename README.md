@@ -6,7 +6,10 @@ A minimal, ad-free personal YouTube Music player built with **Kotlin**, **Jetpac
 - **YouTube Music Song Search:** Queries YTM songs directly via `NewPipeExtractor` (`music_songs` filter) without requiring Google account login.
 - **On-Demand Stream Resolution:** Uses Media3's `ResolvingDataSource` to fetch fresh `googlevideo.com` audio streams right before playback so queued tracks never expire with `403 Forbidden`.
 - **Background Playback & Lock-Screen Controls:** Powered by Media3 `ExoPlayer` and `MediaSessionService` with headphone disconnect pause support.
-- **Local Saved Library:** Save favorite tracks locally on-device.
+- **Local Saved Library:** Save favorite tracks locally on-device, with JSON export and import.
+- **Seek bar, previous/next**, and the queue and position are restored after a restart.
+- **Audio quality:** Best, Normal or Data saver.
+- **Disk cache:** up to 512 MB of audio, least recently played removed first.
 
 ## GitHub Actions Signed APK Setup
 
@@ -38,6 +41,13 @@ Go to **Settings → Secrets and variables → Actions → New repository secret
 - `KEY_PASSWORD`: Your key password
 
 ### 4. Trigger Build
-Push to `main` (or trigger **Build Signed Release APK** manually in the **Actions** tab) and download the architecture-specific signed APKs from the workflow artifacts:
-- `ytm-personal-armeabi-v7a-release` (`app-armeabi-v7a-release.apk` for 32-bit ARMv7 devices)
-- `ytm-personal-arm64-v8a-release` (`app-arm64-v8a-release.apk` for 64-bit ARMv8 devices)
+Push to `main` (or trigger **Build Release APK** manually in the **Actions** tab) and download the signed APK from the `ytm-lite-release` workflow artifact.
+The app has no native code, so a single APK runs on every device (ARM, x86 emulators, ...); the former per-ABI split produced identical files.
+
+## Keeping it working
+YouTube changes its internals every few weeks. If search or playback suddenly fails, the first thing to do is bump `NewPipeExtractor` in `app/build.gradle.kts` to the latest tag (https://github.com/TeamNewPipe/NewPipeExtractor/releases) and rebuild.
+
+## How playback works (important)
+`YoutubeDataSource` resolves a watch URL, then reads the audio in 512 KB ranges. It first uses the NewPipe app's request form (POST with a `range=` parameter, visionOS `User-Agent`, incrementing `rn`). On HTTP 403/410 it tries a plain ranged GET, then a freshly resolved URL.
+
+If a song fails, the app shows the reason; `adb logcat -s PlaybackService` has the full stack trace. `SignInConfirmNotBotException` or a reCaptcha message means YouTube is blocking your network, which a rebuild will not fix.

@@ -1,22 +1,17 @@
 package com.example.ytmlite
 
 import android.app.Application
-import coil3.ImageLoader
-import coil3.PlatformContext
-import coil3.SingletonImageLoader
-import coil3.disk.DiskCache
-import coil3.memory.MemoryCache
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.example.ytmlite.network.OkHttpDownloader
 import okhttp3.OkHttpClient
-import okio.Path.Companion.toOkioPath
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.localization.Localization
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class YtmApplication : Application(), SingletonImageLoader.Factory {
+class YtmApplication : Application() {
 
     companion object {
-        /** One shared client (and connection pool) for extraction, streaming and thumbnails. */
+        /** Shared by the extractor and the player (one connection pool, HTTP/2 reuse). */
         val okHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -28,24 +23,7 @@ class YtmApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        NewPipe.init(OkHttpDownloader(okHttpClient))
+        // Device locale -> correct language/country for search results
+        NewPipe.init(OkHttpDownloader(okHttpClient), Localization.fromLocale(Locale.getDefault()))
     }
-
-    /**
-     * Coil would otherwise create its own OkHttpClient and a 250 MB disk cache.
-     * Reuse our client and keep the caches small for a "lite" app.
-     */
-    override fun newImageLoader(context: PlatformContext): ImageLoader =
-        ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient })) }
-            .memoryCache {
-                MemoryCache.Builder().maxSizePercent(context, 0.10).build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(cacheDir.resolve("thumbnails").toOkioPath())
-                    .maxSizeBytes(32L * 1024 * 1024)
-                    .build()
-            }
-            .build()
 }

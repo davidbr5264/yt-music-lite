@@ -6,15 +6,26 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import java.util.concurrent.TimeUnit
 
 class OkHttpDownloader(
-    private val client: OkHttpClient
+    client: OkHttpClient
 ) : Downloader() {
+
+    // Same pool/dispatcher as the player's client, plus a hard cap per extractor request.
+    // (A call timeout must NOT be on the shared client: it would also cut off long audio streams.)
+    private val client: OkHttpClient = client.newBuilder()
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    companion object {
+        /** Same desktop UA the extractor's own reference downloader uses. */
+        const val WEB_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
+    }
 
     override fun execute(request: Request): Response {
         val httpMethod = request.httpMethod()
-        val url = request.url()
-        val headers = request.headers()
         val dataToSend = request.dataToSend()
 
         val requestBody = when {
@@ -24,35 +35,29 @@ class OkHttpDownloader(
             else -> null
         }
 
-        val okHttpRequestBuilder = okhttp3.Request.Builder()
+        val builder = okhttp3.Request.Builder()
             .method(httpMethod, requestBody)
-            .url(url)
-            .addHeader(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-            )
+            .url(request.url())
+            .header("User-Agent", WEB_USER_AGENT) // default; extractor headers below may override
 
-        headers.forEach { (headerName, headerValues) ->
-            okHttpRequestBuilder.removeHeader(headerName)
-            headerValues.forEach { value ->
-                okHttpRequestBuilder.addHeader(headerName, value)
-            }
+        request.headers().forEach { (name, values) ->
+            builder.removeHeader(name)
+            values.forEach { builder.addHeader(name, it) }
         }
 
-        client.newCall(okHttpRequestBuilder.build()).execute().use { response ->
-            if (response.code == 429) {
-                throw ReCaptchaException("reCaptcha Challenge requested", url)
+        client.newCall(builder.build()).execute().use { response ->
+            // 403 with an HTML body is Google's block page, not a broken request
+            val blockPage = response.code == 403 &&
+                response.header("Content-Type").orEmpty().startsWith("text/html")
+            if (response.code == 429 || blockPage) {
+                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
             }
-
-            val responseBodyString = response.body?.string()
-            val latestUrl = response.request.url.toString()
-
             return Response(
                 response.code,
                 response.message,
                 response.headers.toMultimap(),
-                responseBodyString,
-                latestUrl
+                response.body?.string(),
+                response.request.url.toString()
             )
         }
     }
