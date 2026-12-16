@@ -1,13 +1,16 @@
 package com.example.ytmlite
 
 import android.Manifest
-import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,36 +23,34 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.ytmlite.data.TrackItem
-import com.example.ytmlite.data.YtmRepository
-import com.example.ytmlite.player.PlaybackService
-import kotlinx.coroutines.guava.await
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -62,110 +63,49 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun YtmLiteApp() {
+fun YtmLiteApp(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
-    var savedTracks by remember { mutableStateOf(YtmRepository.getSavedTracks(context)) }
-    var isSearching by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    var controller by remember { mutableStateOf<MediaController?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var currentTitle by remember { mutableStateOf<String?>(null) }
-    var currentArtist by remember { mutableStateOf<String?>(null) }
-    var currentArtwork by remember { mutableStateOf<Uri?>(null) }
+    val search by vm.search.collectAsStateWithLifecycle()
+    val saved by vm.saved.collectAsStateWithLifecycle()
+    val savedUrls by vm.savedUrls.collectAsStateWithLifecycle()
+    val nowPlaying by vm.nowPlaying.collectAsStateWithLifecycle()
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val mediaController = MediaController.Builder(context, sessionToken).buildAsync().await()
-        controller = mediaController
-
-        fun syncPlaybackState() {
-            isPlaying = mediaController.isPlaying
-            val meta = mediaController.mediaMetadata
-            currentTitle = meta.title?.toString()
-            currentArtist = meta.artist?.toString()
-            currentArtwork = meta.artworkUri
-        }
-
-        syncPlaybackState()
-        mediaController.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) = syncPlaybackState()
-            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = syncPlaybackState()
-        })
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            controller?.release()
-        }
-    }
-
-    fun playQueue(tracks: List<TrackItem>, startIndex: Int) {
-        val player = controller ?: return
-        val mediaItems = tracks.map { track ->
-            MediaItem.Builder()
-                .setMediaId(track.url)
-                .setUri(track.url)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(track.title)
-                        .setArtist(track.artist)
-                        .setArtworkUri(
-                            track.thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-                        )
-                        .build()
-                )
-                .build()
-        }
-        player.setMediaItems(mediaItems, startIndex, 0L)
-        player.prepare()
-        player.play()
     }
 
     fun runSearch() {
         focusManager.clearFocus()
-        if (searchQuery.isBlank()) return
-        scope.launch {
-            isSearching = true
-            errorMessage = null
-            runCatching { YtmRepository.searchSongs(searchQuery) }
-                .onSuccess { searchResults = it }
-                .onFailure { errorMessage = it.message ?: "Search failed" }
-            isSearching = false
-        }
+        vm.search(searchQuery)
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("YTM Lite") })
-        },
+        topBar = { TopAppBar(title = { Text("YTM Lite") }) },
         bottomBar = {
             Column {
-                if (currentTitle != null) {
+                if (nowPlaying.title != null) {
                     MiniPlayerBar(
-                        title = currentTitle.orEmpty(),
-                        artist = currentArtist.orEmpty(),
-                        artworkUri = currentArtwork,
-                        isPlaying = isPlaying,
-                        onPlayPause = {
-                            controller?.let { if (it.isPlaying) it.pause() else it.play() }
-                        },
-                        onSkipNext = {
-                            controller?.seekToNextMediaItem()
-                        }
+                        title = nowPlaying.title.orEmpty(),
+                        artist = nowPlaying.artist.orEmpty(),
+                        artworkUri = nowPlaying.artwork,
+                        active = nowPlaying.active,
+                        buffering = nowPlaying.buffering,
+                        onPlayPause = vm::togglePlayPause,
+                        onSkipNext = vm::skipNext
                     )
                 }
                 NavigationBar {
@@ -179,7 +119,7 @@ fun YtmLiteApp() {
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         icon = { Icon(Icons.Default.Favorite, contentDescription = "Saved") },
-                        label = { Text("Saved (${savedTracks.size})") }
+                        label = { Text("Saved (${saved.size})") }
                     )
                 }
             }
@@ -209,12 +149,12 @@ fun YtmLiteApp() {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (isSearching) {
+                if (search.loading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                errorMessage?.let { err ->
+                search.error?.let { err ->
                     Text(
                         text = err,
                         color = MaterialTheme.colorScheme.error,
@@ -224,15 +164,13 @@ fun YtmLiteApp() {
                 }
 
                 TrackList(
-                    tracks = searchResults,
-                    savedUrls = savedTracks.map { it.url }.toSet(),
-                    onTrackClick = { index -> playQueue(searchResults, index) },
-                    onToggleSave = { track ->
-                        savedTracks = YtmRepository.toggleSavedTrack(context, track)
-                    }
+                    tracks = search.results,
+                    savedUrls = savedUrls,
+                    onTrackClick = { index -> vm.playQueue(search.results, index) },
+                    onToggleSave = vm::toggleSaved
                 )
             } else {
-                if (savedTracks.isEmpty()) {
+                if (saved.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = "No saved songs yet. Tap the heart icon on any track.",
@@ -242,12 +180,10 @@ fun YtmLiteApp() {
                     }
                 } else {
                     TrackList(
-                        tracks = savedTracks,
-                        savedUrls = savedTracks.map { it.url }.toSet(),
-                        onTrackClick = { index -> playQueue(savedTracks, index) },
-                        onToggleSave = { track ->
-                            savedTracks = YtmRepository.toggleSavedTrack(context, track)
-                        }
+                        tracks = saved,
+                        savedUrls = savedUrls,
+                        onTrackClick = { index -> vm.playQueue(saved, index) },
+                        onToggleSave = vm::toggleSaved
                     )
                 }
             }
@@ -277,7 +213,7 @@ private fun TrackList(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
-                    model = track.thumbnailUrl,
+                    model = track.thumbnailUrl.ifBlank { null },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -318,7 +254,8 @@ private fun MiniPlayerBar(
     title: String,
     artist: String,
     artworkUri: Uri?,
-    isPlaying: Boolean,
+    active: Boolean,
+    buffering: Boolean,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit
 ) {
@@ -358,16 +295,17 @@ private fun MiniPlayerBar(
                 )
             }
             IconButton(onClick = onPlayPause) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play"
-                )
+                if (buffering) {
+                    // Stream resolution can take a few seconds; tapping still pauses.
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                } else if (active) {
+                    Icon(painterResource(R.drawable.ic_pause), contentDescription = "Pause")
+                } else {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Play")
+                }
             }
             IconButton(onClick = onSkipNext) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = "Next"
-                )
+                Icon(painterResource(R.drawable.ic_skip_next), contentDescription = "Next")
             }
         }
     }
