@@ -17,7 +17,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven("https://jitpack.io")
+        maven("https://jitpack.io") {
+            // Only resolve NewPipe artifacts from JitPack (supply-chain hygiene)
+            content { includeGroup("com.github.TeamNewPipe") }
+        }
     }
 }
 

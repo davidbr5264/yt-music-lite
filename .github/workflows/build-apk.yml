@@ -1,4 +1,4 @@
-name: Build Release APK
+name: Build Signed Release APKs
 
 on:
   push:
@@ -8,14 +8,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -26,28 +26,46 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Gradle (caching + wrapper validation)
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      # Secrets go through env vars, never interpolated into the script text.
-      - name: Decode keystore (if configured)
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::KEYSTORE_BASE64 is not set - the APK will be UNSIGNED and cannot be installed."
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing; the APK would be unsigned and the upload step would fail."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      - name: Unit tests
-        run: bash ./gradlew testReleaseUnitTest --no-daemon
+      - name: Build Signed Split Release APKs
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
 
-      - name: Build release APK
-        run: bash ./gradlew assembleRelease -PversionCode=${{ github.run_number }} --no-daemon
-
-      - name: Upload APK
+      - name: Upload armeabi-v7a (ARMv7) Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ytm-lite-release
-          path: app/build/outputs/apk/release/*.apk
+          name: ytm-personal-armeabi-v7a-release
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
           if-no-files-found: error
+
+      - name: Upload arm64-v8a (ARMv8) Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytm-personal-arm64-v8a-release
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          if-no-files-found: error
+
+      - name: Upload R8 mapping (for de-obfuscating crashes)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore

@@ -9,8 +9,3 @@
 .cxx
 *.jks
 *.keystore
-
-/app/build
-/build
-*.apk
-*.aab

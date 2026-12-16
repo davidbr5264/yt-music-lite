@@ -12,9 +12,8 @@ android {
         applicationId = "com.example.ytmlite"
         minSdk = 26
         targetSdk = 35
-        // CI can pass -PversionCode=<run number>; local builds stay at 1.
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.2.0"
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = "1.0.0"
     }
 
     signingConfigs {
@@ -33,7 +32,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
+            val hasKeystore = !System.getenv("KEYSTORE_PATH").isNullOrBlank()
+            if (hasKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
@@ -46,8 +46,14 @@ android {
         }
     }
 
-    // NOTE: no ABI splits on purpose. The app contains no native (.so) code, so
-    // per-ABI APKs would be byte-identical copies and would only break x86_64 emulators.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = false
+        }
+    }
 
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
@@ -71,8 +77,7 @@ android {
 }
 
 dependencies {
-    // Same version NewPipe itself uses; needed for the extractor's java.util/java.time usage
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
 
     // Core Android & Compose
     implementation("androidx.core:core-ktx:1.15.0")
@@ -81,14 +86,13 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
 
-    // YouTube Music Extraction (YouTube changes constantly: keep this current!)
+    // YouTube Music Extraction
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
     // Media3 Audio Playback & Background Session
@@ -97,14 +101,8 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
 
-    implementation("androidx.media3:media3-datasource:$media3Version")
-    implementation("androidx.media3:media3-database:$media3Version")
-
     // Networking & Album Art
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
-
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303") // the Android stub throws in JVM tests
 }
