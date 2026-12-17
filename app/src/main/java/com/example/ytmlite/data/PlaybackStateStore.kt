@@ -6,6 +6,9 @@ import org.json.JSONException
 
 data class SavedPlayback(val queue: List<TrackItem>, val index: Int, val positionMs: Long)
 
+/** A queue started from search. [pending] until similar songs have been added. */
+data class Radio(val query: String, val seedUrl: String, val seedTitle: String, val pending: Boolean)
+
 /** Queue and position. The queue is written only when it changes, the position often. */
 class PlaybackStateStore(context: Context) {
 
@@ -19,6 +22,22 @@ class PlaybackStateStore(context: Context) {
     fun savePosition(index: Int, positionMs: Long) {
         prefs.edit().putInt("index", index).putLong("position", positionMs).apply()
     }
+
+    var radio: Radio?
+        get() = Radio(
+            query = prefs.getString("radio_query", "").orEmpty(),
+            seedUrl = prefs.getString("radio_seed", null) ?: return null,
+            seedTitle = prefs.getString("radio_title", "").orEmpty(),
+            pending = prefs.getBoolean("radio_pending", false)
+        )
+        set(value) {
+            prefs.edit()
+                .putString("radio_query", value?.query)
+                .putString("radio_seed", value?.seedUrl)
+                .putString("radio_title", value?.seedTitle)
+                .putBoolean("radio_pending", value?.pending == true)
+                .apply()
+        }
 
     fun load(): SavedPlayback? {
         val queue = try {

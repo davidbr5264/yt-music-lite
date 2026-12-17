@@ -88,6 +88,22 @@ class PlaybackLogicTest {
         assertEquals(46 to "opus", picked)
     }
 
+    @Test fun titleFilterDropsOtherVersions() {
+        val f = TitleFilter("shape of you", "Shape of You")
+        assertTrue(!f.allows("Shape Of You (Acoustic Cover)"))
+        assertTrue(!f.allows("Shape of You - Remix"))
+        assertTrue(f.allows("Perfect"))
+        assertTrue(f.allows("Shape of My Heart"))
+    }
+
+    @Test fun titleFilterHandlesShortTitlesAndOtherScripts() {
+        val love = TitleFilter("", "Love")
+        assertTrue(!love.allows("Love (Remastered)"))
+        assertTrue(love.allows("Love Story"))
+        assertTrue(!TitleFilter("காதல்", "x").allows("காதல் பாடல்"))
+        assertTrue(TitleFilter("art", "x").allows("Heart"))
+    }
+
     @Test fun cacheKeyKeepsQuality() {
         val key = CacheKeys.of("https://www.youtube.com/watch?v=abcdefghijk", AudioQuality.DATA_SAVER)
         assertEquals("abcdefghijk|DATA_SAVER", key)

@@ -3,6 +3,8 @@ package com.example.ytmlite.ui
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import com.example.ytmlite.data.Radio
+import com.example.ytmlite.data.PlaybackStateStore
 import kotlinx.coroutines.flow.combine
 import com.example.ytmlite.player.toTrackItem
 import com.example.ytmlite.player.OfflineDownloads
@@ -105,6 +107,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val settings = Settings(app)
+    private val stateStore = PlaybackStateStore(app)
     private val _quality = MutableStateFlow(settings.quality)
     val quality: StateFlow<AudioQuality> = _quality.asStateFlow()
 
@@ -410,13 +413,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Playback -----------------------------------------------------------------------
 
-    fun play(tracks: List<TrackItem>, startIndex: Int) {
+    /** Plays one search result; the service then queues similar songs behind it. */
+    fun playSearchResult(track: TrackItem) =
+        play(listOf(track), 0, Radio(_search.value.lastQuery, track.url, track.title, pending = true))
+
+    fun play(tracks: List<TrackItem>, startIndex: Int, radio: Radio? = null) {
         val c = controller
         if (c == null) {
             _messages.tryEmit("Player is still starting, try again in a moment.")
             return
         }
         if (startIndex !in tracks.indices) return
+        stateStore.radio = radio // before the items reach the service
         c.setMediaItems(tracks.map { it.toMediaItem() }, startIndex, 0L)
         c.prepare()
         c.play()

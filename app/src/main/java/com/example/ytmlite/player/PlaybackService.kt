@@ -176,28 +176,48 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Autoplay: when the last song is reached, append related ones. */
+    /**
+     * Adds related songs: once for a queue started from search, and with autoplay on,
+     * again whenever the last song is reached.
+     */
     private fun extendQueueIfNeeded() {
-        if (extending || !settings.autoplay || !player.playWhenReady) return
-        if (player.repeatMode != Player.REPEAT_MODE_OFF || player.mediaItemCount == 0) return
-        if (player.currentMediaItemIndex != player.mediaItemCount - 1) return
+        if (extending || !player.playWhenReady || player.mediaItemCount == 0) return
         val seed = player.currentMediaItem?.mediaId ?: return
+        val radio = stateStore.radio
+        val startingRadio = radio != null && radio.pending && radio.seedUrl == seed
+        if (!startingRadio) {
+            if (!settings.autoplay || player.repeatMode != Player.REPEAT_MODE_OFF) return
+            if (player.currentMediaItemIndex != player.mediaItemCount - 1) return
+        }
+        val filter = radio?.let { TitleFilter(it.query, it.seedTitle) }
         extending = true
         background.execute {
             val related = runCatching { YtmRepository.relatedSongs(seed) }
-                .onFailure { Log.w("PlaybackService", "Autoplay lookup failed", it) }
+                .onFailure { Log.w("PlaybackService", "Related songs lookup failed", it) }
                 .getOrDefault(emptyList())
             handler.post {
                 extending = false
-                // The queue may have changed while we were waiting
-                val last = player.mediaItemCount - 1
-                if (released || last < 0 || player.getMediaItemAt(last).mediaId != seed) return@post
-                val queued = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }.toSet()
-                val fresh = related.filter { it.url !in queued }.take(10)
+                if (released) return@post
+                // The user may have started something else while we were waiting
+                if (player.currentMediaItem?.mediaId != seed) {
+                    extendQueueIfNeeded()
+                    return@post
+                }
+                val queued = List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() }
+                val urls = queued.map { it.url }.toSet()
+                var fresh = related.filter { it.url !in urls }
+                if (filter != null) {
+                    val titles = queued.map { TitleFilter.core(it.title) }.toSet()
+                    fresh = fresh
+                        .filter { filter.allows(it.title) && TitleFilter.core(it.title) !in titles }
+                        .distinctBy { TitleFilter.core(it.title) }
+                }
+                fresh = fresh.take(if (startingRadio) 20 else 10)
                 if (fresh.isEmpty()) return@post
+                if (startingRadio) stateStore.radio = radio?.copy(pending = false)
                 val ended = player.playbackState == Player.STATE_ENDED
-                player.addMediaItems(fresh.map(::playable))
-                if (ended && player.playWhenReady) player.seekToNextMediaItem()
+                player.addMediaItems(fresh.map { playable(it) })
+                if (ended) player.seekToNextMediaItem()
             }
         }
     }
@@ -255,6 +275,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) extendQueueIfNeeded()
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                 settings.sleepMinutes = Settings.SLEEP_OFF
             }

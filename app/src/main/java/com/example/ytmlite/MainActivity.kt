@@ -111,7 +111,7 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    fun play(tracks: List<TrackItem>, index: Int) {
+    fun play(tracks: List<TrackItem>, index: Int, fromSearch: Boolean = false) {
         // Ask for the notification permission in context (first play), not at app start
         if (!askedForNotifications &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -121,7 +121,7 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
             askedForNotifications = true
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        vm.play(tracks, index)
+        if (fromSearch) vm.playSearchResult(tracks[index]) else vm.play(tracks, index)
     }
 
     Scaffold(
@@ -227,7 +227,7 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                         hasMore = search.hasMore,
                         isLoadingMore = search.isLoadingMore,
                         onLoadMore = vm::loadMore,
-                        onTrackClick = { index -> play(search.results, index) },
+                        onTrackClick = { index -> play(search.results, index, fromSearch = true) },
                         onToggleSave = vm::toggleSaved,
                         onPlayNext = vm::playNext,
                         onAddToQueue = vm::addToQueue
