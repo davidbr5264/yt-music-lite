@@ -24,12 +24,15 @@ class PlaybackStateStore(context: Context) {
     }
 
     var radio: Radio?
-        get() = Radio(
-            query = prefs.getString("radio_query", "").orEmpty(),
-            seedUrl = prefs.getString("radio_seed", null) ?: return null,
-            seedTitle = prefs.getString("radio_title", "").orEmpty(),
-            pending = prefs.getBoolean("radio_pending", false)
-        )
+        get() {
+            val seed = prefs.getString("radio_seed", null) ?: return null
+            return Radio(
+                query = prefs.getString("radio_query", "").orEmpty(),
+                seedUrl = seed,
+                seedTitle = prefs.getString("radio_title", "").orEmpty(),
+                pending = prefs.getBoolean("radio_pending", false)
+            )
+        }
         set(value) {
             prefs.edit()
                 .putString("radio_query", value?.query)
