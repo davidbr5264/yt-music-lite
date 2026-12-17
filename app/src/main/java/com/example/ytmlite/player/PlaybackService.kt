@@ -1,7 +1,16 @@
 package com.example.ytmlite.player
 
 import android.content.Intent
-import android.net.Uri
+import java.util.concurrent.Executors
+import com.example.ytmlite.data.YtmRepository
+import com.example.ytmlite.data.TrackItem
+import androidx.media3.session.MediaButtonReceiver
+import android.os.SystemClock
+import android.content.pm.PackageManager
+import android.content.ComponentName
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -9,143 +18,354 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.example.ytmlite.R
 import com.example.ytmlite.YtmApplication
-import com.example.ytmlite.data.StreamResolveException
-import com.example.ytmlite.data.YtmRepository
-import java.util.concurrent.Executors
+import com.example.ytmlite.data.PlaybackStateStore
+import com.example.ytmlite.data.Settings
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
-    private companion object {
-        const val TAG = "PlaybackService"
-        const val MAX_CONSECUTIVE_FAILURES = 3
+    private var mediaSession: MediaSession? = null
+    private lateinit var player: ExoPlayer
+    private lateinit var settings: Settings
+    private lateinit var stateStore: PlaybackStateStore
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val positionSaver = object : Runnable {
+        override fun run() {
+            savePosition()
+            checkSleepTimer() // the delayed callback can be late if the CPU slept
+            handler.postDelayed(this, 5_000)
+        }
     }
 
-    private var mediaSession: MediaSession? = null
-    private val prefetchExecutor = Executors.newSingleThreadExecutor()
+    /** A field, because SharedPreferences only holds listeners weakly. */
+    private val settingsListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                Settings.KEY_QUALITY -> applyQuality()
+                Settings.KEY_SLEEP -> applySleepTimer()
+                Settings.KEY_AUTOPLAY -> extendQueueIfNeeded()
+            }
+        }
 
-    private var retriedMediaId: String? = null
-    private var consecutiveFailures = 0
+    /** Slow network work: stream lookups ahead of time and autoplay suggestions. */
+    private val background = Executors.newSingleThreadExecutor()
+    private var extending = false
+    private var released = false
+
+    /** elapsedRealtime at which to pause, or 0. */
+    private var sleepAtMs = 0L
+    private val sleepRunnable = Runnable { checkSleepTimer() }
 
     override fun onCreate() {
         super.onCreate()
 
-        val upstreamFactory = OkHttpDataSource.Factory(YtmApplication.okHttpClient)
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelName(R.string.notification_channel_name)
+                .build()
+        )
 
-        // Resolves fresh googlevideo.com URLs right before ExoPlayer opens the stream.
-        // Results are cached in YtmRepository, so seeks/retries don't re-run extraction.
-        val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
-            if (YtmRepository.isYoutubeWatchUri(dataSpec.uri)) {
-                val resolved = YtmRepository.resolveAudioStreamUrlBlocking(dataSpec.uri.toString())
-                val spec = dataSpec.withUri(Uri.parse(resolved))
-                // googlevideo can answer a plain GET with 403 but the same request with a Range
-                // header with 206, so always send one (ExoPlayer omits it for "0-to-end").
-                if (spec.position == 0L && spec.length == C.LENGTH_UNSET.toLong()) {
-                    spec.withRequestHeaders(spec.httpRequestHeaders + ("Range" to "bytes=0-"))
-                } else {
-                    spec
-                }
-            } else {
-                dataSpec
-            }
-        }
+        settings = Settings(this)
+        stateStore = PlaybackStateStore(this)
+
+        // Downloaded songs, then the disk cache, then YouTube
+        val cache = AudioCache.get(this)
+        val offline = AudioCache.offline(this)
+        val cachedSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(
+                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(cache, offline))
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val dataSourceFactory = CacheDataSource.Factory()
+            .setCache(offline)
+            .setUpstreamDataSourceFactory(cachedSource)
+            .setCacheWriteDataSinkFactory(null) // only OfflineDownloads writes here
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            // Keep CPU + Wi-Fi awake while streaming with the screen off
+            // Keeps CPU + Wi-Fi awake while streaming with the screen off
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        player.addListener(PlayerListener(player))
-        mediaSession = MediaSession.Builder(this, player).build()
+        settings.sleepMinutes = Settings.SLEEP_OFF // a timer does not survive a restart
+        player.repeatMode = settings.repeatMode
+        restoreQueue() // before the listeners, so restoring is not saved back
+        player.addListener(ErrorRecoveryListener())
+        player.addListener(PersistenceListener())
+        settings.observe(settingsListener)
+        setResumable(player.mediaItemCount > 0)
+
+        mediaSession = MediaSession.Builder(this, player)
+            .setCallback(SessionCallback())
+            .build()
     }
 
-    private inner class PlayerListener(private val player: Player) : Player.Listener {
+    /** Loads the last queue without preparing it: no network until the user presses play. */
+    private fun restoreQueue() {
+        val saved = stateStore.load() ?: return
+        player.setMediaItems(saved.queue.map { playable(it) }, saved.index, saved.positionMs)
+    }
 
-        override fun onPlayerError(error: PlaybackException) {
-            val mediaId = player.currentMediaItem?.mediaId
-            Log.e(TAG, "Player error ${error.errorCodeName}", error)
+    /** A queue entry with its cache key: the downloaded copy if there is one. */
+    private fun playable(track: TrackItem): MediaItem = track.toMediaItem(
+        AudioCache.offlineKey(this, track.url) ?: CacheKeys.of(track.url, settings.quality)
+    )
 
-            // Bot check: every track fails identically, so stop instead of skipping the queue.
-            val resolveFailure = error.cause as? StreamResolveException
-            if (resolveFailure?.botCheck == true) return
+    /** Headset "play" may only start the app when there is a queue to resume. */
+    private fun setResumable(resumable: Boolean) {
+        val state = if (resumable) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        val receiver = ComponentName(this, MediaButtonReceiver::class.java)
+        if (packageManager.getComponentEnabledSetting(receiver) != state) {
+            packageManager.setComponentEnabledSetting(receiver, state, PackageManager.DONT_KILL_APP)
+        }
+    }
 
-            // Expired / IP-bound URL (e.g. network switch): refresh once and resume in place.
-            val status = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            if ((status == 403 || status == 410) && mediaId != null && retriedMediaId != mediaId) {
-                retriedMediaId = mediaId
-                YtmRepository.invalidateStream(mediaId)
-                player.prepare()
-                return
-            }
+    private fun applySleepTimer() {
+        val minutes = settings.sleepMinutes
+        handler.removeCallbacks(sleepRunnable)
+        player.pauseAtEndOfMediaItems = minutes == Settings.END_OF_SONG
+        sleepAtMs = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0L
+        if (minutes > 0) handler.postDelayed(sleepRunnable, minutes * 60_000L)
+    }
 
-            if (status != null) {
-                YtmRepository.reportIssue("YouTube's stream server refused playback (HTTP $status).")
-            } else if (resolveFailure == null) {
-                YtmRepository.reportIssue("Playback error: ${error.errorCodeName}")
-            }
+    private fun checkSleepTimer() {
+        if (sleepAtMs == 0L || SystemClock.elapsedRealtime() < sleepAtMs) return
+        sleepAtMs = 0L
+        player.pause()
+        settings.sleepMinutes = Settings.SLEEP_OFF
+    }
 
-            // Unplayable track (removed, geo-blocked, extractor failure): skip, but give up after
-            // a few in a row so being offline doesn't churn through the whole queue.
-            consecutiveFailures++
-            if (consecutiveFailures < MAX_CONSECUTIVE_FAILURES && player.hasNextMediaItem()) {
-                player.seekToNextMediaItem()
-                player.prepare()
+    /** Looks up the next song's stream address early, so skipping to it is quicker. */
+    private fun prefetchNext() {
+        if (!player.isPlaying) return
+        val index = player.nextMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        val item = player.getMediaItemAt(index)
+        val key = item.localConfiguration?.customCacheKey ?: return
+        if (AudioCache.offline(this).isComplete(key) || AudioCache.get(this).isComplete(key)) return
+        val url = item.mediaId
+        background.execute {
+            // A failure here is harmless: playback resolves again and reports it
+            runCatching { StreamResolver.resolve(url, CacheKeys.qualityOf(key)) }
+        }
+    }
+
+    /** Autoplay: when the last song is reached, append related ones. */
+    private fun extendQueueIfNeeded() {
+        if (extending || !settings.autoplay || !player.playWhenReady) return
+        if (player.repeatMode != Player.REPEAT_MODE_OFF || player.mediaItemCount == 0) return
+        if (player.currentMediaItemIndex != player.mediaItemCount - 1) return
+        val seed = player.currentMediaItem?.mediaId ?: return
+        extending = true
+        background.execute {
+            val related = runCatching { YtmRepository.relatedSongs(seed) }
+                .onFailure { Log.w("PlaybackService", "Autoplay lookup failed", it) }
+                .getOrDefault(emptyList())
+            handler.post {
+                extending = false
+                // The queue may have changed while we were waiting
+                val last = player.mediaItemCount - 1
+                if (released || last < 0 || player.getMediaItemAt(last).mediaId != seed) return@post
+                val queued = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }.toSet()
+                val fresh = related.filter { it.url !in queued }.take(10)
+                if (fresh.isEmpty()) return@post
+                val ended = player.playbackState == Player.STATE_ENDED
+                player.addMediaItems(fresh.map(::playable))
+                if (ended && player.playWhenReady) player.seekToNextMediaItem()
             }
         }
+    }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) {
-                consecutiveFailures = 0
-                YtmRepository.reportIssue(null)
+    private fun savePosition() {
+        if (player.mediaItemCount == 0) return
+        val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
+        stateStore.savePosition(player.currentMediaItemIndex, position)
+    }
+
+    private fun saveQueue() {
+        setResumable(player.mediaItemCount > 0)
+        stateStore.saveQueue(List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() })
+        savePosition()
+    }
+
+    /** New quality applies to every song except the one playing (switching it mid-way would break it). */
+    private fun applyQuality() {
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val current = player.currentMediaItemIndex
+        fun rekey(from: Int, to: Int) {
+            if (from >= to) return
+            val items = (from until to).map { playable(player.getMediaItemAt(it).toTrackItem()) }
+            player.replaceMediaItems(from, to, items)
+        }
+        rekey(current + 1, count)
+        rekey(0, current)
+    }
+
+    private inner class PersistenceListener : Player.Listener {
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                saveQueue()
+                prefetchNext()
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            retriedMediaId = null
-            // Warm the URL cache for the next track so the transition has no resolve delay.
-            if (player.hasNextMediaItem()) {
-                val nextId = player.getMediaItemAt(player.nextMediaItemIndex).mediaId
-                prefetchExecutor.execute {
-                    runCatching { YtmRepository.resolveAudioStreamUrlBlocking(nextId, report = false) }
+            savePosition()
+            prefetchNext()
+            extendQueueIfNeeded()
+        }
+
+        /** The last song ends the queue without a "paused at end of item" event. */
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && settings.sleepMinutes == Settings.END_OF_SONG) {
+                settings.sleepMinutes = Settings.SLEEP_OFF
+            }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            settings.repeatMode = repeatMode
+            extendQueueIfNeeded()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                settings.sleepMinutes = Settings.SLEEP_OFF
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) = savePosition()
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            handler.removeCallbacks(positionSaver)
+            if (isPlaying) {
+                handler.post(positionSaver)
+                prefetchNext()
+                extendQueueIfNeeded()
+            } else {
+                savePosition()
+            }
+        }
+    }
+
+    /**
+     * URL refreshing happens in [ChunkedStreamReader]. Here: skip a broken track, but stop
+     * after a few failures in a row so an outage does not race through the whole queue.
+     */
+    private inner class ErrorRecoveryListener : Player.Listener {
+        private var failuresInARow = 0
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) failuresInARow = 0
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) failuresInARow = 0
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            Log.w("PlaybackService", "Playback failed", error)
+            // Unreadable data may come from a damaged cache entry
+            val unreadable = error.errorCode in 3000..3999
+            if (unreadable) {
+                player.currentMediaItem?.localConfiguration?.customCacheKey?.let {
+                    AudioCache.get(this@PlaybackService).removeResource(it)
+                    AudioCache.offline(this@PlaybackService).removeResource(it)
                 }
             }
+
+            val networkDown = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            failuresInARow++
+            if (!networkDown && failuresInARow < 3 && player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+                player.prepare()
+            }
+        }
+    }
+
+    /** Only this app and the system (notification, lock screen, headset keys) may control playback. */
+    private inner class SessionCallback : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult =
+            if (controller.packageName == packageName || controller.isTrusted) {
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+            } else {
+                MediaSession.ConnectionResult.reject()
+            }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>
+        ): ListenableFuture<List<MediaItem>> {
+            return Futures.immediateFuture(mediaItems.map { playable(it.toTrackItem()) })
+        }
+
+        /** Play pressed on a headset or in system controls after the app was closed. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val saved = stateStore.load()
+                ?: return Futures.immediateFailedFuture(UnsupportedOperationException())
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(
+                    saved.queue.map(::playable), saved.index, saved.positionMs
+                )
+            )
         }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
-    /** Stop the service when the user swipes the app away and nothing is playing. */
+    /** Swiping the app away while nothing is playing should not leave the service lingering. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaSession?.player
-        if (player == null ||
-            !player.playWhenReady ||
-            player.mediaItemCount == 0 ||
-            player.playbackState == Player.STATE_ENDED
-        ) {
+        savePosition()
+        if (!player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
-        prefetchExecutor.shutdownNow()
+        released = true
+        handler.removeCallbacksAndMessages(null)
+        background.shutdownNow()
+        settings.stopObserving(settingsListener)
+        savePosition()
         mediaSession?.run {
             player.release()
             release()

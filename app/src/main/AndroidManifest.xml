@@ -6,15 +6,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Needed by ExoPlayer's setWakeMode(WAKE_MODE_NETWORK) so audio keeps streaming with the screen off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:name=".YtmApplication"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.YtmLite">
 
         <activity
             android:name=".MainActivity"
@@ -26,6 +28,8 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported so the system media UI / headset buttons can reach it;
+             PlaybackService.onConnect() rejects every other app. -->
         <service
             android:name=".player.PlaybackService"
             android:exported="true"
@@ -34,5 +38,16 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Lets a headset's play button restart the last queue. PlaybackService enables it
+             only once there is a queue, because starting with nothing to play would crash. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

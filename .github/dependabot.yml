@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # YouTube changes often: propose new extractor releases as soon as they appear
+  - package-ecosystem: gradle
+    directory: "/"
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: "com.github.TeamNewPipe:NewPipeExtractor"
