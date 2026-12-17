@@ -21,6 +21,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("autoplay", false)
         set(value) = prefs.edit().putBoolean("autoplay", value).apply()
 
+    /** Related songs and autoplay add song versions only, no music videos. */
+    var skipVideos: Boolean
+        get() = prefs.getBoolean("skip_videos", false)
+        set(value) = prefs.edit().putBoolean("skip_videos", value).apply()
+
     var repeatMode: Int
         get() = prefs.getInt("repeat_mode", 0)
         set(value) = prefs.edit().putInt("repeat_mode", value).apply()

@@ -191,8 +191,9 @@ class PlaybackService : MediaSessionService() {
         }
         val filter = radio?.let { TitleFilter(it.query, it.seedTitle) }
         extending = true
+        val songsOnly = settings.skipVideos
         background.execute {
-            val related = runCatching { YtmRepository.relatedSongs(seed) }
+            val related = runCatching { YtmRepository.relatedSongs(seed, songsOnly) }
                 .onFailure { Log.w("PlaybackService", "Related songs lookup failed", it) }
                 .getOrDefault(emptyList())
             handler.post {

@@ -128,6 +128,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _autoplay = MutableStateFlow(settings.autoplay)
     val autoplay: StateFlow<Boolean> = _autoplay.asStateFlow()
 
+    private val _skipVideos = MutableStateFlow(settings.skipVideos)
+    val skipVideos: StateFlow<Boolean> = _skipVideos.asStateFlow()
+
     private val _offline = MutableStateFlow(settings.offlineSaved)
     val offlineSaved: StateFlow<Boolean> = _offline.asStateFlow()
     val offlineStatus: StateFlow<String> = OfflineDownloads.status
@@ -342,6 +345,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoplay(value: Boolean) {
         settings.autoplay = value
         _autoplay.value = value
+    }
+
+    fun setSkipVideos(value: Boolean) {
+        settings.skipVideos = value
+        _skipVideos.value = value
     }
 
     fun setOfflineSaved(value: Boolean) {

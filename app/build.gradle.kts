@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // CI can pass -PversionCode=<run number>; local builds stay at 1.
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.4.0"
+        versionName = "1.5.0"
     }
 
     signingConfigs {

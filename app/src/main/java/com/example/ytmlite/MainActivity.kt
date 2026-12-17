@@ -463,6 +463,7 @@ private fun SettingsScreen(vm: MainViewModel) {
     val quality by vm.quality.collectAsStateWithLifecycle()
     val cacheBytes by vm.cacheBytes.collectAsStateWithLifecycle()
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
+    val skipVideos by vm.skipVideos.collectAsStateWithLifecycle()
     val offlineSaved by vm.offlineSaved.collectAsStateWithLifecycle()
     val offlineStatus by vm.offlineStatus.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshCacheSize() }
@@ -496,6 +497,11 @@ private fun SettingsScreen(vm: MainViewModel) {
         Spacer(Modifier.height(24.dp))
         Text("Playback", style = MaterialTheme.typography.titleMedium)
         SwitchRow("Autoplay related songs when the queue ends", autoplay, vm::setAutoplay)
+        SwitchRow("Skip music videos in related songs", skipVideos, vm::setSkipVideos)
+        Text(
+            "Affects songs added from now on. Songs you pick yourself always play.",
+            style = MaterialTheme.typography.bodySmall
+        )
         SwitchRow("Keep saved songs offline", offlineSaved, vm::setOfflineSaved)
         Text(
             offlineStatus.ifEmpty { "Downloads use data and storage. Turning this off deletes them." },

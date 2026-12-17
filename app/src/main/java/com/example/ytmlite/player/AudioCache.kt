@@ -34,8 +34,10 @@ object AudioCache {
     /** The cache key of a fully downloaded copy of [trackUrl] in any quality, or null. */
     fun offlineKey(context: Context, trackUrl: String): String? {
         val cache = offline(context)
-        val prefix = CacheKeys.prefix(trackUrl)
-        return cache.keys.toList().firstOrNull { it.startsWith(prefix) && cache.isComplete(it) }
+        // Only one key per quality can exist, so there is no need to scan the whole cache
+        return AudioQuality.values()
+            .map { CacheKeys.of(trackUrl, it) }
+            .firstOrNull { cache.isComplete(it) }
     }
 
     @Synchronized

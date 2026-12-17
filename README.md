@@ -12,6 +12,7 @@ A minimal, ad-free personal YouTube Music player built with **Kotlin**, **Jetpac
 - **Similar-song queue:** tapping a search result queues related songs, leaving out other titles that match.
 - **Queue screen** with Play next, Add to queue, reorder, remove, shuffle and repeat.
 - **Offline saved songs** (optional). Downloads run while the app is alive and resume later.
+- **Skip music videos** (optional): related songs and autoplay add song versions only.
 - **Autoplay** of related songs (optional), a **sleep timer**, and headset "play" resumption.
 - **Dependabot** proposes new NewPipeExtractor releases.
 - **Disk cache:** up to 512 MB of audio, least recently played removed first.

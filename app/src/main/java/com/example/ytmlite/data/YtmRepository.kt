@@ -1,5 +1,6 @@
 package com.example.ytmlite.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
@@ -42,19 +43,33 @@ object YtmRepository {
         toSearchPage(extractor.getPage(page))
     }
 
-    /** Blocking: songs from YouTube's mix for [trackUrl], used by autoplay. */
-    fun relatedSongs(trackUrl: String): List<TrackItem> {
+    /**
+     * Blocking: songs related to [trackUrl], used by autoplay. With [songsOnly], music videos
+     * are left out: YouTube Music says which entries are songs; if that lookup fails, the
+     * ordinary mix is filtered by title instead.
+     */
+    fun relatedSongs(trackUrl: String, songsOnly: Boolean): List<TrackItem> {
         val id = CacheKeys.videoId(trackUrl)
+        if (songsOnly) {
+            val songs = runCatching { MusicRadio.songs(id) }
+                .onFailure { Log.w("YtmRepository", "YouTube Music lookup failed", it) }
+                .getOrDefault(emptyList())
+                .filter { isSongLength(it.durationSeconds) && CacheKeys.videoId(it.url) != id }
+            if (songs.isNotEmpty()) return songs
+        }
         val extractor = ServiceList.YouTube
             .getPlaylistExtractor("https://www.youtube.com/watch?v=$id&list=RD$id")
         extractor.fetchPage()
         return extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
             // Skip shorts, live streams and hour-long compilations
-            .filter { it.duration in 60..900 && CacheKeys.videoId(it.url) != id }
+            .filter { isSongLength(it.duration) && CacheKeys.videoId(it.url) != id }
             .map(::toTrack)
+            .filter { !songsOnly || !MusicRadio.looksLikeVideo(it.title, it.artist) }
             .distinctBy { it.url }
     }
+
+    private fun isSongLength(seconds: Long) = seconds in 60..900
 
     private fun toTrack(item: StreamInfoItem) = TrackItem(
         url = item.url,
