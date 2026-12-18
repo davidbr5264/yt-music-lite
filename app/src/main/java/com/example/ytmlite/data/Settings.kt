@@ -21,10 +21,6 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("autoplay", false)
         set(value) = prefs.edit().putBoolean("autoplay", value).apply()
 
-    var autoClearCache: Boolean
-        get() = prefs.getBoolean("auto_clear_cache", true)
-        set(value) = prefs.edit().putBoolean("auto_clear_cache", value).apply()
-
     var skipVideos: Boolean
         get() = prefs.getBoolean("skip_videos", false)
         set(value) = prefs.edit().putBoolean("skip_videos", value).apply()

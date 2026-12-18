@@ -51,7 +51,6 @@ import coil3.compose.AsyncImage
 import com.example.ytmlite.data.TrackItem
 import com.example.ytmlite.ui.MainViewModel
 import com.example.ytmlite.ui.PlaybackProgress
-import com.example.ytmlite.player.AudioCache
 import com.example.ytmlite.player.AudioQuality
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -461,13 +460,10 @@ private fun SeekBar(progress: StateFlow<PlaybackProgress>, onSeek: (Long) -> Uni
 @Composable
 private fun SettingsScreen(vm: MainViewModel) {
     val quality by vm.quality.collectAsStateWithLifecycle()
-    val cacheBytes by vm.cacheBytes.collectAsStateWithLifecycle()
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
-    val autoClear by vm.autoClearCache.collectAsStateWithLifecycle()
     val skipVideos by vm.skipVideos.collectAsStateWithLifecycle()
     val offlineSaved by vm.offlineSaved.collectAsStateWithLifecycle()
     val offlineStatus by vm.offlineStatus.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { vm.refreshCacheSize() }
 
     val exporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -508,15 +504,6 @@ private fun SettingsScreen(vm: MainViewModel) {
             offlineStatus.ifEmpty { "Downloads use data and storage. Turning this off deletes them." },
             style = MaterialTheme.typography.bodySmall
         )
-
-        Spacer(Modifier.height(24.dp))
-        Text("Audio cache", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "${cacheBytes / (1024 * 1024)} MB of ${AudioCache.MAX_BYTES / (1024 * 1024)} MB used",
-            style = MaterialTheme.typography.bodySmall
-        )
-        SwitchRow("Clear songs not played for a day", autoClear, vm::setAutoClearCache)
-        OutlinedButton(onClick = vm::clearCache) { Text("Clear cache now") }
 
         Spacer(Modifier.height(24.dp))
         Text("Library", style = MaterialTheme.typography.titleMedium)

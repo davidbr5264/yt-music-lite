@@ -20,7 +20,6 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.example.ytmlite.data.LibraryJson
 import com.example.ytmlite.data.Settings
-import com.example.ytmlite.player.AudioCache
 import com.example.ytmlite.player.AudioQuality
 import com.example.ytmlite.player.CacheKeys
 import com.example.ytmlite.player.durationSeconds
@@ -111,9 +110,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _quality = MutableStateFlow(settings.quality)
     val quality: StateFlow<AudioQuality> = _quality.asStateFlow()
 
-    private val _cacheBytes = MutableStateFlow(0L)
-    val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
-
     /** Polls only while the UI is collecting. */
     val progress: StateFlow<PlaybackProgress> = flow {
         while (true) {
@@ -127,9 +123,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _autoplay = MutableStateFlow(settings.autoplay)
     val autoplay: StateFlow<Boolean> = _autoplay.asStateFlow()
-
-    private val _autoClear = MutableStateFlow(settings.autoClearCache)
-    val autoClearCache: StateFlow<Boolean> = _autoClear.asStateFlow()
 
     private val _skipVideos = MutableStateFlow(settings.skipVideos)
     val skipVideos: StateFlow<Boolean> = _skipVideos.asStateFlow()
@@ -329,30 +322,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _quality.value = value
     }
 
-    fun refreshCacheSize() {
-        viewModelScope.launch {
-            _cacheBytes.value = withContext(Dispatchers.IO) { AudioCache.get(getApplication()).cacheSpace }
-        }
-    }
-
-    fun clearCache() {
-        // Keep every cached copy of the song that is loaded in the player
-        val keepPrefix = controller?.currentMediaItem?.mediaId
-            ?.let { CacheKeys.of(it, _quality.value).substringBeforeLast('|') + "|" }
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { AudioCache.clear(getApplication(), keepPrefix) }
-            refreshCacheSize()
-        }
-    }
-
     fun setAutoplay(value: Boolean) {
         settings.autoplay = value
         _autoplay.value = value
-    }
-
-    fun setAutoClearCache(value: Boolean) {
-        settings.autoClearCache = value
-        _autoClear.value = value
     }
 
     fun setSkipVideos(value: Boolean) {

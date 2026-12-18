@@ -14,6 +14,7 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.io.File
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -86,20 +87,18 @@ class PlaybackService : MediaSessionService() {
         settings = Settings(this)
         stateStore = PlaybackStateStore(this)
 
-        // Downloaded songs, then the disk cache, then YouTube
-        val cache = AudioCache.get(this)
+        // Saved songs that were downloaded play from disk; everything else streams
         val offline = AudioCache.offline(this)
-        val cachedSource = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(
-                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(cache, offline))
-            )
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(offline)
-            .setUpstreamDataSourceFactory(cachedSource)
+            .setUpstreamDataSourceFactory(
+                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline))
+            )
             .setCacheWriteDataSinkFactory(null) // only OfflineDownloads writes here
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        // Streaming no longer fills a disk cache: remove what earlier versions left behind
+        background.execute { File(cacheDir, "audio").deleteRecursively() }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -127,7 +126,6 @@ class PlaybackService : MediaSessionService() {
         player.addListener(PersistenceListener())
         settings.observe(settingsListener)
         setResumable(player.mediaItemCount > 0)
-        handler.post(cleanupRunnable)
 
         mediaSession = MediaSession.Builder(this, player)
             .setCallback(SessionCallback())
@@ -170,21 +168,6 @@ class PlaybackService : MediaSessionService() {
         if (minutes > 0) handler.postDelayed(sleepRunnable, minutes * 60_000L)
     }
 
-    /** Hourly, and at start: remove cached songs that have not been played for a day. */
-    private val cleanupRunnable = object : Runnable {
-        override fun run() {
-            if (settings.autoClearCache) {
-                // Never the song that is loaded, even if its pieces are old
-                val keep = player.currentMediaItem?.mediaId?.let(CacheKeys::prefix)
-                background.execute {
-                    runCatching { AudioCache.clearUnusedSince(this@PlaybackService, CACHE_MAX_AGE_MS, keep) }
-                        .onFailure { Log.w("PlaybackService", "Cache cleanup failed", it) }
-                }
-            }
-            handler.postDelayed(this, CLEANUP_INTERVAL_MS)
-        }
-    }
-
     private fun checkSleepTimer() {
         if (sleepAtMs == 0L || SystemClock.elapsedRealtime() < sleepAtMs) return
         sleepAtMs = 0L
@@ -199,7 +182,7 @@ class PlaybackService : MediaSessionService() {
         if (index == C.INDEX_UNSET) return
         val item = player.getMediaItemAt(index)
         val key = item.localConfiguration?.customCacheKey ?: return
-        if (AudioCache.offline(this).isComplete(key) || AudioCache.get(this).isComplete(key)) return
+        if (AudioCache.offline(this).isComplete(key)) return
         val url = item.mediaId
         background.execute {
             // A failure here is harmless: playback resolves again and reports it
@@ -376,7 +359,6 @@ class PlaybackService : MediaSessionService() {
             val unreadable = error.errorCode in 3000..3999
             if (unreadable) {
                 player.currentMediaItem?.localConfiguration?.customCacheKey?.let {
-                    AudioCache.get(this@PlaybackService).removeResource(it)
                     AudioCache.offline(this@PlaybackService).removeResource(it)
                 }
             }
@@ -451,10 +433,5 @@ class PlaybackService : MediaSessionService() {
             mediaSession = null
         }
         super.onDestroy()
-    }
-
-    private companion object {
-        const val CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000L
-        const val CLEANUP_INTERVAL_MS = 60 * 60 * 1000L
     }
 }

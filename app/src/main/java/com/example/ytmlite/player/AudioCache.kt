@@ -6,17 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 
-/** One [SimpleCache] per process (Media3 forbids two on the same folder). */
+/** Downloaded saved songs. The only audio kept on disk: nothing is cached while streaming. */
 @OptIn(UnstableApi::class)
 object AudioCache {
-    const val MAX_BYTES = 512L * 1024 * 1024
-
-    private var instance: SimpleCache? = null
     private var offlineInstance: SimpleCache? = null
     private var database: StandaloneDatabaseProvider? = null
 
@@ -46,35 +42,7 @@ object AudioCache {
     fun offlineKey(context: Context, trackUrl: String): String? =
         offlineKeys(context)[CacheKeys.prefix(trackUrl)]
 
-    @Synchronized
-    fun get(context: Context): SimpleCache = instance ?: SimpleCache(
-        File(context.applicationContext.cacheDir, "audio"),
-        LeastRecentlyUsedCacheEvictor(MAX_BYTES),
-        database(context)
-    ).also { instance = it }
 
-    /**
-     * Blocking. Removes songs not played for [maxAgeMs]: Media3 refreshes a cached piece's
-     * timestamp whenever it is read. Downloads in the offline cache are never touched.
-     */
-    @Synchronized
-    fun clearUnusedSince(context: Context, maxAgeMs: Long, keepPrefix: String?) {
-        val cache = get(context)
-        val limit = System.currentTimeMillis() - maxAgeMs
-        for (key in cache.keys.toList()) {
-            if (keepPrefix != null && key.startsWith(keepPrefix)) continue
-            val lastUsed = cache.getCachedSpans(key).maxOfOrNull { it.lastTouchTimestamp } ?: continue
-            if (lastUsed < limit) cache.removeResource(key)
-        }
-    }
-
-    /** Blocking. [keepKey] protects the song that is currently playing. */
-    fun clear(context: Context, keepPrefix: String?) {
-        val cache = get(context)
-        cache.keys.toList()
-            .filter { keepPrefix == null || !it.startsWith(keepPrefix) }
-            .forEach { cache.removeResource(it) }
-    }
 }
 
 @OptIn(UnstableApi::class)

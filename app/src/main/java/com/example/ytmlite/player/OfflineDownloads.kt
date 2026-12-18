@@ -77,16 +77,11 @@ object OfflineDownloads {
 
     private fun CoroutineScope.download(context: Context, url: String, key: String) {
         val offline = AudioCache.offline(context)
-        // Reuse what playback already cached, without adding to that cache
-        val cached = CacheDataSource.Factory()
-            .setCache(AudioCache.get(context))
-            .setCacheWriteDataSinkFactory(null)
-            .setUpstreamDataSourceFactory(
-                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline, AudioCache.get(context)))
-            )
         val source = CacheDataSource.Factory()
             .setCache(offline)
-            .setUpstreamDataSourceFactory(cached)
+            .setUpstreamDataSourceFactory(
+                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline))
+            )
             .createDataSourceForDownloading()
         val spec = DataSpec.Builder().setUri(Uri.parse(url)).setKey(key).build()
         val current = CacheWriter(source, spec, null, null)
