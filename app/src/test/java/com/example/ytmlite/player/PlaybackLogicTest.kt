@@ -104,6 +104,22 @@ class PlaybackLogicTest {
         assertTrue(TitleFilter("art", "x").allows("Heart"))
     }
 
+    @Test fun videoIsSwappedForItsSong() {
+        fun track(title: String, artist: String) = TrackItem("u$title$artist", title, artist, "", 200)
+        val video = track("Taylor Swift - Love Story (Official Video)", "TaylorSwiftVEVO")
+        val song = track("Love Story", "Taylor Swift")
+        val cover = track("Love Story", "Someone Else")
+        assertEquals(song, SongMatcher.match(video, listOf(cover, song)))
+        assertNull(SongMatcher.match(video, listOf(cover, track("Lover", "Taylor Swift"))))
+        assertEquals("Taylor Swift - Love Story", SongMatcher.query(video))
+    }
+
+    @Test fun artistSearchKeepsThatArtistsVideos() {
+        val f = TitleFilter("taylor swift", "Cruel Summer")
+        assertTrue(f.allows("Taylor Swift - Love Story", "Taylor Swift"))
+        assertTrue(!f.allows("Cruel Summer (Live)", "Taylor Swift"))
+    }
+
     @Test fun cacheKeyKeepsQuality() {
         val key = CacheKeys.of("https://www.youtube.com/watch?v=abcdefghijk", AudioQuality.DATA_SAVER)
         assertEquals("abcdefghijk|DATA_SAVER", key)

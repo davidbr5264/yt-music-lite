@@ -463,6 +463,7 @@ private fun SettingsScreen(vm: MainViewModel) {
     val quality by vm.quality.collectAsStateWithLifecycle()
     val cacheBytes by vm.cacheBytes.collectAsStateWithLifecycle()
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
+    val autoClear by vm.autoClearCache.collectAsStateWithLifecycle()
     val skipVideos by vm.skipVideos.collectAsStateWithLifecycle()
     val offlineSaved by vm.offlineSaved.collectAsStateWithLifecycle()
     val offlineStatus by vm.offlineStatus.collectAsStateWithLifecycle()
@@ -497,9 +498,9 @@ private fun SettingsScreen(vm: MainViewModel) {
         Spacer(Modifier.height(24.dp))
         Text("Playback", style = MaterialTheme.typography.titleMedium)
         SwitchRow("Autoplay related songs when the queue ends", autoplay, vm::setAutoplay)
-        SwitchRow("Skip music videos in related songs", skipVideos, vm::setSkipVideos)
+        SwitchRow("Skip music videos", skipVideos, vm::setSkipVideos)
         Text(
-            "Affects songs added from now on. Songs you pick yourself always play.",
+            "Songs added automatically are swapped for their song version, or left out.",
             style = MaterialTheme.typography.bodySmall
         )
         SwitchRow("Keep saved songs offline", offlineSaved, vm::setOfflineSaved)
@@ -514,7 +515,8 @@ private fun SettingsScreen(vm: MainViewModel) {
             "${cacheBytes / (1024 * 1024)} MB of ${AudioCache.MAX_BYTES / (1024 * 1024)} MB used",
             style = MaterialTheme.typography.bodySmall
         )
-        OutlinedButton(onClick = vm::clearCache) { Text("Clear cache") }
+        SwitchRow("Clear songs not played for a day", autoClear, vm::setAutoClearCache)
+        OutlinedButton(onClick = vm::clearCache) { Text("Clear cache now") }
 
         Spacer(Modifier.height(24.dp))
         Text("Library", style = MaterialTheme.typography.titleMedium)

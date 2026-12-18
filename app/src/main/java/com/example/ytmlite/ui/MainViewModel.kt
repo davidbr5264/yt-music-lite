@@ -128,6 +128,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _autoplay = MutableStateFlow(settings.autoplay)
     val autoplay: StateFlow<Boolean> = _autoplay.asStateFlow()
 
+    private val _autoClear = MutableStateFlow(settings.autoClearCache)
+    val autoClearCache: StateFlow<Boolean> = _autoClear.asStateFlow()
+
     private val _skipVideos = MutableStateFlow(settings.skipVideos)
     val skipVideos: StateFlow<Boolean> = _skipVideos.asStateFlow()
 
@@ -345,6 +348,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoplay(value: Boolean) {
         settings.autoplay = value
         _autoplay.value = value
+    }
+
+    fun setAutoClearCache(value: Boolean) {
+        settings.autoClearCache = value
+        _autoClear.value = value
     }
 
     fun setSkipVideos(value: Boolean) {
