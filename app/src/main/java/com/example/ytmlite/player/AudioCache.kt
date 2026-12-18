@@ -34,11 +34,11 @@ object AudioCache {
     fun offlineKeys(context: Context): Map<String, String> {
         val cache = offline(context)
         return cache.keys.toList()
-            .filter { cache.isComplete(it) }
+            .filter { CacheKeys.isCurrent(it) && cache.isComplete(it) }
             .associateBy { it.substringBeforeLast('|') + "|" }
     }
 
-    /** The cache key of a fully downloaded copy of [trackUrl] in any quality, or null. */
+    /** The cache key of a fully downloaded copy of [trackUrl] or null. */
     fun offlineKey(context: Context, trackUrl: String): String? =
         offlineKeys(context)[CacheKeys.prefix(trackUrl)]
 

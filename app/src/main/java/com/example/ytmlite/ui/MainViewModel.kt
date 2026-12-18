@@ -20,7 +20,8 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.example.ytmlite.data.LibraryJson
 import com.example.ytmlite.data.Settings
-import com.example.ytmlite.player.AudioQuality
+import com.example.ytmlite.player.AudioCache
+import com.example.ytmlite.player.StreamResolver
 import com.example.ytmlite.player.CacheKeys
 import com.example.ytmlite.player.durationSeconds
 import com.example.ytmlite.player.toMediaItem
@@ -107,17 +108,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = Settings(app)
     private val stateStore = PlaybackStateStore(app)
-    private val _quality = MutableStateFlow(settings.quality)
-    val quality: StateFlow<AudioQuality> = _quality.asStateFlow()
-
-    /** Polls only while the UI is collecting. */
-    val progress: StateFlow<PlaybackProgress> = flow {
-        while (true) {
-            emit(currentProgress())
-            delay(500)
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), PlaybackProgress())
-
     private val _queue = MutableStateFlow<List<TrackItem>>(emptyList())
     val queue: StateFlow<List<TrackItem>> = _queue.asStateFlow()
 
@@ -178,7 +168,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             store.load() // first, or the empty list would delete every download
             combine(store.tracks, _offline) { tracks, enabled -> tracks to enabled }
                 .collect { (tracks, enabled) ->
-                    OfflineDownloads.sync(getApplication(), tracks, enabled, settings.quality)
+                    OfflineDownloads.sync(getApplication(), tracks, enabled)
                 }
         }
         connectController()
@@ -317,11 +307,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Settings and cache -------------------------------------------------------------
 
-    fun setQuality(value: AudioQuality) {
-        settings.quality = value
-        _quality.value = value
-    }
-
     fun setAutoplay(value: Boolean) {
         settings.autoplay = value
         _autoplay.value = value
@@ -413,6 +398,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (startIndex !in tracks.indices) return
         stateStore.radio = radio // before the items reach the service
+        // Start looking up the stream now: the player would only begin once its queue is set
+        val first = tracks[startIndex].url
+        viewModelScope.launch(Dispatchers.IO) {
+            if (AudioCache.offlineKey(getApplication(), first) == null) {
+                runCatching { StreamResolver.resolve(first) }
+            }
+        }
         c.setMediaItems(tracks.map { it.toMediaItem() }, startIndex, 0L)
         c.prepare()
         c.play()

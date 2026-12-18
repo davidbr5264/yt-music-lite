@@ -51,7 +51,6 @@ import coil3.compose.AsyncImage
 import com.example.ytmlite.data.TrackItem
 import com.example.ytmlite.ui.MainViewModel
 import com.example.ytmlite.ui.PlaybackProgress
-import com.example.ytmlite.player.AudioQuality
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -459,7 +458,6 @@ private fun SeekBar(progress: StateFlow<PlaybackProgress>, onSeek: (Long) -> Uni
 
 @Composable
 private fun SettingsScreen(vm: MainViewModel) {
-    val quality by vm.quality.collectAsStateWithLifecycle()
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
     val skipVideos by vm.skipVideos.collectAsStateWithLifecycle()
     val offlineSaved by vm.offlineSaved.collectAsStateWithLifecycle()
@@ -473,24 +471,6 @@ private fun SettingsScreen(vm: MainViewModel) {
     ) { uri -> uri?.let(vm::importLibrary) }
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Audio quality", style = MaterialTheme.typography.titleMedium)
-        AudioQuality.values().forEach { option ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectable(selected = option == quality, onClick = { vm.setQuality(option) })
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = option == quality, onClick = null)
-                Column(modifier = Modifier.padding(start = 12.dp)) {
-                    Text(option.label)
-                    Text(option.description, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        Text("Applies from the next song.", style = MaterialTheme.typography.bodySmall)
-
         Spacer(Modifier.height(24.dp))
         Text("Playback", style = MaterialTheme.typography.titleMedium)
         SwitchRow("Autoplay related songs when the queue ends", autoplay, vm::setAutoplay)

@@ -49,7 +49,7 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             savePosition()
             checkSleepTimer() // the delayed callback can be late if the CPU slept
-            handler.postDelayed(this, 5_000)
+            handler.postDelayed(this, 15_000) // every write is a disk write
         }
     }
 
@@ -57,7 +57,6 @@ class PlaybackService : MediaSessionService() {
     private val settingsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
-                Settings.KEY_QUALITY -> applyQuality()
                 Settings.KEY_SLEEP -> applySleepTimer()
                 Settings.KEY_AUTOPLAY -> extendQueueIfNeeded()
             }
@@ -140,10 +139,10 @@ class PlaybackService : MediaSessionService() {
 
     /** Queue entries with their cache keys: the downloaded copy where there is one. */
     private fun playable(tracks: List<TrackItem>): List<MediaItem> {
-        val downloaded = AudioCache.offlineKeys(this)
-        val quality = settings.quality
+        // Without downloads there is nothing to look up (and no disk to wait for)
+        val downloaded = if (settings.offlineSaved) AudioCache.offlineKeys(this) else emptyMap()
         return tracks.map {
-            it.toMediaItem(downloaded[CacheKeys.prefix(it.url)] ?: CacheKeys.of(it.url, quality))
+            it.toMediaItem(downloaded[CacheKeys.prefix(it.url)] ?: CacheKeys.of(it.url))
         }
     }
 
@@ -186,7 +185,7 @@ class PlaybackService : MediaSessionService() {
         val url = item.mediaId
         background.execute {
             // A failure here is harmless: playback resolves again and reports it
-            runCatching { StreamResolver.resolve(url, CacheKeys.qualityOf(key)) }
+            runCatching { StreamResolver.resolve(url) }
         }
     }
 
@@ -271,20 +270,6 @@ class PlaybackService : MediaSessionService() {
         setResumable(player.mediaItemCount > 0)
         stateStore.saveQueue(List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() })
         savePosition()
-    }
-
-    /** New quality applies to every song except the one playing (switching it mid-way would break it). */
-    private fun applyQuality() {
-        val count = player.mediaItemCount
-        if (count == 0) return
-        val current = player.currentMediaItemIndex
-        fun rekey(from: Int, to: Int) {
-            if (from >= to) return
-            val items = playable((from until to).map { player.getMediaItemAt(it).toTrackItem() })
-            player.replaceMediaItems(from, to, items)
-        }
-        rekey(current + 1, count)
-        rekey(0, current)
     }
 
     private inner class PersistenceListener : Player.Listener {

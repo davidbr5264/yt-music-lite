@@ -12,7 +12,7 @@ import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
-import com.example.ytmlite.player.AudioQuality
+import com.example.ytmlite.player.BestAudio
 import com.example.ytmlite.player.CacheKeys
 
 data class TrackItem(
@@ -90,10 +90,10 @@ object YtmRepository {
     }
 
     /**
-     * Blocking: extracts a directly playable audio URL for [quality]. Called from the
+     * Blocking: extracts the directly playable audio URL with the highest bitrate. Called from the
      * player's loader thread via [com.example.ytmlite.player.StreamResolver] (which caches it).
      */
-    fun resolveAudioUrl(trackUrl: String, quality: AudioQuality): String {
+    fun resolveAudioUrl(trackUrl: String): String {
         val extractor = ServiceList.YouTube.getStreamExtractor(trackUrl)
         extractor.fetchPage()
 
@@ -109,16 +109,10 @@ object YtmRepository {
             .filter { it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }
             .ifEmpty { candidates }
 
-        return quality.pick(
+        return BestAudio.pick(
             original,
             kbps = { it.averageBitrate },
-            preferred = {
-                if (quality == AudioQuality.DATA_SAVER) {
-                    it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.OPUS
-                } else {
-                    it.format == MediaFormat.M4A
-                }
-            }
+            preferred = { it.format == MediaFormat.M4A }
         )!!.content
     }
 }

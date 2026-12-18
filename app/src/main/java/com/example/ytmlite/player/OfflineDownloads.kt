@@ -38,7 +38,7 @@ object OfflineDownloads {
     val status: StateFlow<String> = _status.asStateFlow()
 
     /** Call from the main thread whenever the library or the setting changes. */
-    fun sync(context: Context, saved: List<TrackItem>, enabled: Boolean, quality: AudioQuality) {
+    fun sync(context: Context, saved: List<TrackItem>, enabled: Boolean) {
         val app = context.applicationContext
         val previous = job
         previous?.cancel()
@@ -48,7 +48,8 @@ object OfflineDownloads {
             val offline = AudioCache.offline(app)
             val wanted = if (enabled) saved.map { CacheKeys.prefix(it.url) }.toSet() else emptySet()
             offline.keys.toList()
-                .filter { key -> key.substringBeforeLast('|') + "|" !in wanted }
+                // Also drops lower-quality copies from older versions: they are fetched again as best
+                .filter { key -> key.substringBeforeLast('|') + "|" !in wanted || !CacheKeys.isCurrent(key) }
                 .forEach { offline.removeResource(it) }
             if (!enabled) {
                 _status.value = ""
@@ -62,7 +63,7 @@ object OfflineDownloads {
                 if (AudioCache.offlineKey(app, track.url) != null) continue
                 _status.value = "Downloading: $done of ${saved.size} saved songs ready"
                 try {
-                    download(app, track.url, CacheKeys.of(track.url, quality))
+                    download(app, track.url, CacheKeys.of(track.url))
                     done++
                     failuresInARow = 0
                 } catch (e: Exception) {

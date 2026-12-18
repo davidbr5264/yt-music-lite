@@ -2,16 +2,11 @@ package com.example.ytmlite.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.example.ytmlite.player.AudioQuality
 
 class Settings(context: Context) {
 
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences("ytm_settings", Context.MODE_PRIVATE)
-
-    var quality: AudioQuality
-        get() = AudioQuality.fromName(prefs.getString("audio_quality", null))
-        set(value) = prefs.edit().putString("audio_quality", value.name).apply()
 
     var offlineSaved: Boolean
         get() = prefs.getBoolean("offline_saved", false)
@@ -42,7 +37,6 @@ class Settings(context: Context) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
 
     companion object {
-        const val KEY_QUALITY = "audio_quality"
         const val KEY_SLEEP = "sleep_minutes"
         const val KEY_AUTOPLAY = "autoplay"
         const val SLEEP_OFF = 0

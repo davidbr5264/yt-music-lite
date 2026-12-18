@@ -9,11 +9,9 @@ import java.io.IOException
 /** Glue between the YouTube extractor and the player's data source. */
 object StreamResolver {
 
-    private val cache = StreamUrlCache { key ->
-        val quality = AudioQuality.fromName(key.substringBefore(' '))
-        val trackUrl = key.substringAfter(' ')
+    private val cache = StreamUrlCache { trackUrl ->
         val streamUrl = try {
-            YtmRepository.resolveAudioUrl(trackUrl, quality)
+            YtmRepository.resolveAudioUrl(trackUrl)
         } catch (e: IOException) {
             throw e
         } catch (e: InterruptedException) {
@@ -29,11 +27,9 @@ object StreamResolver {
         )
     }
 
-    fun resolve(trackUrl: String, quality: AudioQuality): ResolvedStream =
-        cache.get("${quality.name} $trackUrl")
+    fun resolve(trackUrl: String): ResolvedStream = cache.get(trackUrl)
 
-    fun invalidate(trackUrl: String, quality: AudioQuality) =
-        cache.invalidate("${quality.name} $trackUrl")
+    fun invalidate(trackUrl: String) = cache.invalidate(trackUrl)
 
     /**
      * googlevideo only serves a stream to the client type that created it (the `c=` query
