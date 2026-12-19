@@ -108,6 +108,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = Settings(app)
     private val stateStore = PlaybackStateStore(app)
+    /** Polls only while the UI is collecting. */
+    val progress: StateFlow<PlaybackProgress> = flow {
+        while (true) {
+            emit(currentProgress())
+            delay(500)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), PlaybackProgress())
+
     private val _queue = MutableStateFlow<List<TrackItem>>(emptyList())
     val queue: StateFlow<List<TrackItem>> = _queue.asStateFlow()
 
