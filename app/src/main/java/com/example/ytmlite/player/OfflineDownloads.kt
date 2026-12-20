@@ -56,14 +56,18 @@ object OfflineDownloads {
                 return@launch
             }
 
-            var done = saved.count { AudioCache.offlineKey(app, it.url) != null }
+            // One snapshot of the cache instead of a cache walk per song
+            val ready = AudioCache.offlineKeys(app).keys.toMutableSet()
+            var done = saved.count { CacheKeys.prefix(it.url) in ready }
             var failuresInARow = 0
             for (track in saved) {
                 ensureActive()
-                if (AudioCache.offlineKey(app, track.url) != null) continue
+                val prefix = CacheKeys.prefix(track.url)
+                if (prefix in ready) continue
                 _status.value = "Downloading: $done of ${saved.size} saved songs ready"
                 try {
                     download(app, track.url, CacheKeys.of(track.url))
+                    ready += prefix
                     done++
                     failuresInARow = 0
                 } catch (e: Exception) {

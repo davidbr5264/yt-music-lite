@@ -3,6 +3,7 @@ package com.example.ytmlite.ui
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import com.example.ytmlite.YtmApplication
 import com.example.ytmlite.data.Radio
 import com.example.ytmlite.data.PlaybackStateStore
 import kotlinx.coroutines.flow.combine
@@ -18,7 +19,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import com.example.ytmlite.data.LibraryJson
 import com.example.ytmlite.data.Settings
 import com.example.ytmlite.player.AudioCache
 import com.example.ytmlite.player.StreamResolver
@@ -29,15 +29,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.ytmlite.data.SavedTracksStore
 import com.example.ytmlite.data.SearchPage
 import com.example.ytmlite.data.TrackItem
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.ytmlite.data.YtmRepository
 import com.example.ytmlite.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
@@ -71,6 +69,8 @@ data class SearchUiState(
 }
 
 data class PlayerUiState(
+    /** The song being played; null when the queue is empty. */
+    val track: TrackItem? = null,
     val title: String? = null,
     val artist: String? = null,
     val artworkUri: Uri? = null,
@@ -89,8 +89,7 @@ data class PlaybackProgress(val positionMs: Long = 0, val durationMs: Long = 0)
 @OptIn(UnstableApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val store = SavedTracksStore(app)
-    val savedTracks: StateFlow<List<TrackItem>> = store.tracks
+    private val library = (app as YtmApplication).library
 
     var query by mutableStateOf("")
 
@@ -108,11 +107,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = Settings(app)
     private val stateStore = PlaybackStateStore(app)
-    /** Polls only while the UI is collecting. */
+    /** Polls only while the UI is collecting, and half as often while paused. */
     val progress: StateFlow<PlaybackProgress> = flow {
         while (true) {
             emit(currentProgress())
-            delay(500)
+            delay(if (controller?.isPlaying == true) 500 else 1000)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), PlaybackProgress())
 
@@ -134,8 +133,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The service resets the timer when it fires. A field: prefs hold listeners weakly. */
     private val settingsListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            _sleepMinutes.value = settings.sleepMinutes
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == Settings.KEY_SLEEP) _sleepMinutes.value = settings.sleepMinutes
         }
 
     private var searchJob: Job? = null
@@ -173,8 +172,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         settings.observe(settingsListener)
         viewModelScope.launch {
-            store.load() // first, or the empty list would delete every download
-            combine(store.tracks, _offline) { tracks, enabled -> tracks to enabled }
+            library.ensureMigrated() // first, or the empty list would delete every download
+            combine(library.saved, _offline) { tracks, enabled -> tracks to enabled }
+                .distinctUntilChanged()
                 .collect { (tracks, enabled) ->
                     OfflineDownloads.sync(getApplication(), tracks, enabled)
                 }
@@ -208,6 +208,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncPlayerState(p: Player) {
         val meta = p.mediaMetadata
         _player.value = PlayerUiState(
+            track = p.currentMediaItem?.toTrackItem(),
             title = meta.title?.toString(),
             artist = meta.artist?.toString(),
             artworkUri = meta.artworkUri,
@@ -266,50 +267,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _search.update { it.copy(isLoadingMore = false, next = null) }
                 _messages.tryEmit(friendlyError(e))
             }
-        }
-    }
-
-    // ---- Library ------------------------------------------------------------------------
-
-    fun toggleSaved(track: TrackItem) {
-        viewModelScope.launch { store.toggle(track) }
-    }
-
-    fun exportLibrary(uri: Uri) {
-        viewModelScope.launch {
-            val tracks = savedTracks.value
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!
-                        .use { it.write(LibraryJson.export(tracks).toByteArray()) }
-                }.isSuccess
-            }
-            _messages.tryEmit(if (ok) "Exported ${tracks.size} songs." else "Export failed.")
-        }
-    }
-
-    fun importLibrary(uri: Uri) {
-        viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                        // Guard against picking a huge unrelated file
-                        val out = ByteArrayOutputStream()
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            require(out.size() <= MAX_IMPORT_BYTES)
-                        }
-                        LibraryJson.parseImport(out.toString("UTF-8"))
-                    }
-                }.getOrNull()
-            }
-            _messages.tryEmit(
-                if (tracks == null) "That file isn't a YTM Lite library."
-                else "Imported ${store.merge(tracks)} new songs."
-            )
         }
     }
 
@@ -455,10 +412,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         is ReCaptchaException ->
             "YouTube is rate-limiting requests. Try again in a few minutes."
         else -> e.message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
-    }
-
-    private companion object {
-        const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
     }
 
     override fun onCleared() {

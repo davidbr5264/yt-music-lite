@@ -15,14 +15,6 @@ import java.io.IOException
 import com.example.ytmlite.player.BestAudio
 import com.example.ytmlite.player.CacheKeys
 
-data class TrackItem(
-    val url: String,
-    val title: String,
-    val artist: String,
-    val thumbnailUrl: String,
-    val durationSeconds: Long
-)
-
 /** One page of search results; [next] is null when there is nothing more to load. */
 data class SearchPage(val tracks: List<TrackItem>, val next: Page?)
 
