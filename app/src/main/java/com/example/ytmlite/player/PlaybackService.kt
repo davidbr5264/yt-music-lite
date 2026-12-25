@@ -137,12 +137,14 @@ class PlaybackService : MediaSessionService() {
         player.setMediaItems(playable(saved.queue), saved.index, saved.positionMs)
     }
 
-    /**
-     * Queue entries with their cache keys. The key is the same for a streamed and a downloaded
-     * song (the data source reads the download first), so no cache lookup is needed here.
-     */
-    private fun playable(tracks: List<TrackItem>): List<MediaItem> =
-        tracks.map { it.toMediaItem(CacheKeys.of(it.url)) }
+    /** Queue entries with their cache keys: the downloaded copy where there is one. */
+    private fun playable(tracks: List<TrackItem>): List<MediaItem> {
+        // Without downloads there is nothing to look up (and no disk to wait for)
+        val downloaded = if (settings.offlineSaved) AudioCache.offlineKeys(this) else emptyMap()
+        return tracks.map {
+            it.toMediaItem(downloaded[CacheKeys.prefix(it.url)] ?: CacheKeys.of(it.url))
+        }
+    }
 
     /** Headset "play" may only start the app when there is a queue to resume. */
     private fun setResumable(resumable: Boolean) {

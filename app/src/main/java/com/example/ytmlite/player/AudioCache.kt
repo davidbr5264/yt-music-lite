@@ -38,12 +38,11 @@ object AudioCache {
             .associateBy { it.substringBeforeLast('|') + "|" }
     }
 
-    /**
-     * The cache key of a fully downloaded copy of [trackUrl] or null. A direct lookup of the one
-     * possible key: the earlier version walked the whole cache for every call.
-     */
+    /** The cache key of a fully downloaded copy of [trackUrl] or null. */
     fun offlineKey(context: Context, trackUrl: String): String? =
-        CacheKeys.of(trackUrl).takeIf { offline(context).isComplete(it) }
+        offlineKeys(context)[CacheKeys.prefix(trackUrl)]
+
+
 }
 
 @OptIn(UnstableApi::class)

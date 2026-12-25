@@ -114,6 +114,32 @@ class PlaybackLogicTest {
         assertTrue(!f.allows("Cruel Summer (Live)", "Taylor Swift"))
     }
 
+    @Test fun artistPageKeepsOnlyThatArtistsSongs() {
+        fun song(title: String, artist: String) = TrackItem("u$title$artist", title, artist, "", 100)
+        val tracks = listOf(song("A", "Taylor Swift"), song("B", "Taylor Swift, Ed Sheeran"),
+            song("C", "Swiftly Cover Band"), song("D", "Ed Sheeran"))
+        assertEquals(listOf("A", "B"), ArtistFilter.byArtist(tracks, "Taylor Swift").map { it.title })
+        assertEquals("Taylor Swift", ArtistFilter.primary("Taylor Swift, Ed Sheeran"))
+        assertEquals("Drake", ArtistFilter.primary("Drake feat. Rihanna"))
+    }
+
+    @Test fun searchHistoryKeepsNewestFirstWithoutRepeats() {
+        var h = listOf<String>()
+        for (q in listOf("a", "b", "c", "B")) h = com.example.ytmlite.data.SearchHistory.add(h, q)
+        assertEquals(listOf("B", "c", "a"), h)
+        for (i in 1..30) h = com.example.ytmlite.data.SearchHistory.add(h, "q$i")
+        assertEquals(15, h.size)
+        assertEquals(listOf("abc"), com.example.ytmlite.data.SearchHistory.matching(listOf("abc", "xyz"), "ab"))
+        assertEquals(listOf("abc", "abd"), com.example.ytmlite.data.SearchHistory.merge(listOf("abc"), listOf("ABC", "abd")))
+    }
+
+    @Test fun lruMapForgetsTheOldestEntry() {
+        val m = com.example.ytmlite.data.LruMap<String, Int>(2)
+        m["a"] = 1; m["b"] = 2; m["a"]; m["c"] = 3
+        assertEquals(null, m["b"])
+        assertEquals(1, m["a"])
+    }
+
     @Test fun cacheKeysIgnoreOldQualities() {
         val key = CacheKeys.of("https://www.youtube.com/watch?v=abcdefghijk")
         assertEquals("abcdefghijk|BEST", key)

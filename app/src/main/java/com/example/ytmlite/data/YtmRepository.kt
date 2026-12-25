@@ -1,5 +1,6 @@
 package com.example.ytmlite.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
@@ -15,17 +16,52 @@ import java.io.IOException
 import com.example.ytmlite.player.BestAudio
 import com.example.ytmlite.player.CacheKeys
 
+data class TrackItem(
+    val url: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String,
+    val durationSeconds: Long
+)
+
 /** One page of search results; [next] is null when there is nothing more to load. */
 data class SearchPage(val tracks: List<TrackItem>, val next: Page?)
 
 object YtmRepository {
 
+    private const val FIRST_PAGE_TTL_MS = 10 * 60 * 1000L
+
     private val SONG_FILTER = listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
 
+    /** First pages stay valid for a few minutes: reopening an artist should cost no data. */
+    private val firstPages = LruMap<String, Pair<Long, SearchPage>>(20)
+    private val songLookups = LruMap<String, List<TrackItem>>(200)
+    private val suggestionCache = LruMap<String, List<String>>(60)
+
     suspend fun searchSongs(query: String): SearchPage = withContext(Dispatchers.IO) {
+        val key = query.trim().lowercase()
+        firstPages[key]?.let { (time, page) ->
+            if (System.currentTimeMillis() - time < FIRST_PAGE_TTL_MS) return@withContext page
+        }
         val extractor = ServiceList.YouTube.getSearchExtractor(query.trim(), SONG_FILTER, "")
         extractor.fetchPage()
-        toSearchPage(extractor.initialPage)
+        toSearchPage(extractor.initialPage).also { firstPages[key] = System.currentTimeMillis() to it }
+    }
+
+    /** Search suggestions while typing. Failures just mean no suggestions. */
+    suspend fun suggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val key = query.trim().lowercase()
+        suggestionCache[key]?.let { return@withContext it }
+        try {
+            ServiceList.YouTube.suggestionExtractor.suggestionList(query.trim())
+                .filter { it.isNotBlank() }
+                .take(8)
+                .also { suggestionCache[key] = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     /** Next page of the same query (the official NewPipe approach: no fetchPage needed). */
@@ -36,9 +72,11 @@ object YtmRepository {
 
     /** Blocking: first page of song results, for matching videos to songs. */
     fun findSongs(query: String): List<TrackItem> {
+        val key = query.trim().lowercase()
+        songLookups[key]?.let { return it } // autoplay keeps meeting the same videos
         val extractor = ServiceList.YouTube.getSearchExtractor(query.trim(), SONG_FILTER, "")
         extractor.fetchPage()
-        return toSearchPage(extractor.initialPage).tracks
+        return toSearchPage(extractor.initialPage).tracks.also { songLookups[key] = it }
     }
 
     /** Blocking: songs from YouTube's mix for [trackUrl], used by autoplay. */
