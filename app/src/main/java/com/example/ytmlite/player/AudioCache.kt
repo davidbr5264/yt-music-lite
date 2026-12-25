@@ -6,17 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 
-/** One [SimpleCache] per process (Media3 forbids two on the same folder). */
+/** Downloaded saved songs. The only audio kept on disk: nothing is cached while streaming. */
 @OptIn(UnstableApi::class)
 object AudioCache {
-    const val MAX_BYTES = 512L * 1024 * 1024
-
-    private var instance: SimpleCache? = null
     private var offlineInstance: SimpleCache? = null
     private var database: StandaloneDatabaseProvider? = null
 
@@ -31,29 +27,23 @@ object AudioCache {
         database(context)
     ).also { offlineInstance = it }
 
-    /** The cache key of a fully downloaded copy of [trackUrl] in any quality, or null. */
-    fun offlineKey(context: Context, trackUrl: String): String? {
+    /**
+     * Fully downloaded songs, as key prefix to cache key. Take one snapshot per batch:
+     * looking songs up one at a time walks the whole cache for each of them.
+     */
+    fun offlineKeys(context: Context): Map<String, String> {
         val cache = offline(context)
-        // Only one key per quality can exist, so there is no need to scan the whole cache
-        return AudioQuality.values()
-            .map { CacheKeys.of(trackUrl, it) }
-            .firstOrNull { cache.isComplete(it) }
+        return cache.keys.toList()
+            .filter { CacheKeys.isCurrent(it) && cache.isComplete(it) }
+            .associateBy { it.substringBeforeLast('|') + "|" }
     }
 
-    @Synchronized
-    fun get(context: Context): SimpleCache = instance ?: SimpleCache(
-        File(context.applicationContext.cacheDir, "audio"),
-        LeastRecentlyUsedCacheEvictor(MAX_BYTES),
-        database(context)
-    ).also { instance = it }
-
-    /** Blocking. [keepKey] protects the song that is currently playing. */
-    fun clear(context: Context, keepPrefix: String?) {
-        val cache = get(context)
-        cache.keys.toList()
-            .filter { keepPrefix == null || !it.startsWith(keepPrefix) }
-            .forEach { cache.removeResource(it) }
-    }
+    /**
+     * The cache key of a fully downloaded copy of [trackUrl] or null. A direct lookup of the one
+     * possible key: the earlier version walked the whole cache for every call.
+     */
+    fun offlineKey(context: Context, trackUrl: String): String? =
+        CacheKeys.of(trackUrl).takeIf { offline(context).isComplete(it) }
 }
 
 @OptIn(UnstableApi::class)

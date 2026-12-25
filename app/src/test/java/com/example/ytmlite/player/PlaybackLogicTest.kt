@@ -73,19 +73,13 @@ class PlaybackLogicTest {
         assertEquals(4, requests)
     }
 
-    @Test fun qualityPicksWithinCeiling() {
-        val all = listOf(48, 50, 70, 128, 160)
-        fun pick(q: AudioQuality) = q.pick(all, { it }, { false })
-        assertEquals(160, pick(AudioQuality.BEST))
-        assertEquals(128, pick(AudioQuality.NORMAL))
-        assertEquals(70, pick(AudioQuality.DATA_SAVER))
-        assertEquals(128, AudioQuality.DATA_SAVER.pick(listOf(128, 160), { it }, { false }))
-    }
-
-    @Test fun dataSaverPrefersOpusOverBitrate() {
-        val streams = listOf(48 to "aac", 46 to "opus", 128 to "aac")
-        val picked = AudioQuality.DATA_SAVER.pick(streams, { it.first }, { it.second == "opus" })
-        assertEquals(46 to "opus", picked)
+    @Test fun picksHighestBitrate() {
+        val streams = listOf(48 to "aac", 70 to "opus", 128 to "aac", 160 to "opus")
+        assertEquals(160 to "opus", BestAudio.pick(streams, { it.first }, { it.second == "aac" }))
+        assertEquals(128 to "aac", BestAudio.pick(streams.take(3), { it.first }, { false }))
+        // On equal bitrates the preferred format wins; unknown bitrates come last
+        assertEquals(128 to "aac", BestAudio.pick(listOf(128 to "opus", 128 to "aac"), { it.first }, { it.second == "aac" }))
+        assertEquals(-1 to "aac", BestAudio.pick(listOf(-1 to "aac"), { it.first }, { false }))
     }
 
     @Test fun titleFilterDropsOtherVersions() {
@@ -104,21 +98,27 @@ class PlaybackLogicTest {
         assertTrue(TitleFilter("art", "x").allows("Heart"))
     }
 
-    @Test fun bestPrefersOpusThenNormalKeepsAac() {
-        val streams = listOf(48 to "opus", 70 to "opus", 128 to "aac", 150 to "opus")
-        val opus = { s: Pair<Int, String> -> s.second == "opus" }
-        assertEquals(150 to "opus", AudioQuality.BEST.pick(streams, { it.first }, opus))
-        // no Opus offered: highest bitrate
-        assertEquals(128 to "aac", AudioQuality.BEST.pick(listOf(128 to "aac", 48 to "aac"), { it.first }, opus))
-        // unknown bitrates: the codec still decides
-        assertEquals(0 to "opus", AudioQuality.BEST.pick(listOf(0 to "aac", 0 to "opus"), { it.first }, opus))
-        assertEquals(128 to "aac", AudioQuality.NORMAL.pick(streams, { it.first }) { it.second == "aac" })
+    @Test fun videoIsSwappedForItsSong() {
+        fun track(title: String, artist: String) = TrackItem("u$title$artist", title, artist, "", 200)
+        val video = track("Taylor Swift - Love Story (Official Video)", "TaylorSwiftVEVO")
+        val song = track("Love Story", "Taylor Swift")
+        val cover = track("Love Story", "Someone Else")
+        assertEquals(song, SongMatcher.match(video, listOf(cover, song)))
+        assertNull(SongMatcher.match(video, listOf(cover, track("Lover", "Taylor Swift"))))
+        assertEquals("Taylor Swift - Love Story", SongMatcher.query(video))
     }
 
-    @Test fun cacheKeyKeepsQuality() {
-        val key = CacheKeys.of("https://www.youtube.com/watch?v=abcdefghijk", AudioQuality.DATA_SAVER)
-        assertEquals("abcdefghijk|DATA_SAVER", key)
-        assertEquals(AudioQuality.DATA_SAVER, CacheKeys.qualityOf(key))
+    @Test fun artistSearchKeepsThatArtistsVideos() {
+        val f = TitleFilter("taylor swift", "Cruel Summer")
+        assertTrue(f.allows("Taylor Swift - Love Story", "Taylor Swift"))
+        assertTrue(!f.allows("Cruel Summer (Live)", "Taylor Swift"))
+    }
+
+    @Test fun cacheKeysIgnoreOldQualities() {
+        val key = CacheKeys.of("https://www.youtube.com/watch?v=abcdefghijk")
+        assertEquals("abcdefghijk|BEST", key)
+        assertTrue(CacheKeys.isCurrent(key))
+        assertTrue(!CacheKeys.isCurrent("abcdefghijk|DATA_SAVER"))
     }
 
     @Test fun libraryExportImportAndMerge() {

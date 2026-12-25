@@ -7,9 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ResolvedStream(
     val url: String,
     val userAgent: String,
-    val expiresAtMs: Long,
-    /** What was picked, e.g. "Opus 160 kbps". Empty when unknown. */
-    val label: String = ""
+    val expiresAtMs: Long
 )
 
 /**

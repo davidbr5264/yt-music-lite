@@ -3,9 +3,8 @@ package com.example.ytmlite.ui
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import com.example.ytmlite.YtmApplication
 import com.example.ytmlite.data.Radio
-import com.example.ytmlite.data.RecentPlays
-import com.example.ytmlite.data.SuggestionsRepository
 import com.example.ytmlite.data.PlaybackStateStore
 import kotlinx.coroutines.flow.combine
 import com.example.ytmlite.player.toTrackItem
@@ -20,10 +19,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import com.example.ytmlite.data.LibraryJson
+import com.example.ytmlite.data.SearchHistory
+import com.example.ytmlite.data.SearchHistoryStore
 import com.example.ytmlite.data.Settings
+import com.example.ytmlite.player.ArtistFilter
+import kotlinx.coroutines.withContext
 import com.example.ytmlite.player.AudioCache
-import com.example.ytmlite.player.AudioQuality
+import com.example.ytmlite.player.StreamResolver
 import com.example.ytmlite.player.CacheKeys
 import com.example.ytmlite.player.durationSeconds
 import com.example.ytmlite.player.toMediaItem
@@ -31,18 +33,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.ytmlite.data.SavedTracksStore
 import com.example.ytmlite.data.SearchPage
 import com.example.ytmlite.data.TrackItem
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.ytmlite.data.YtmRepository
 import com.example.ytmlite.player.PlaybackService
-import com.example.ytmlite.player.StreamResolver
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -73,21 +72,25 @@ data class SearchUiState(
     val hasMore: Boolean get() = next != null
 }
 
+data class ArtistUiState(
+    val name: String,
+    val tracks: List<TrackItem> = emptyList(),
+    val next: Page? = null,
+    val isLoading: Boolean = true,
+    val isLoadingMore: Boolean = false,
+    val error: String? = null
+)
+
 data class PlayerUiState(
+    /** The song being played; null when the queue is empty. */
+    val track: TrackItem? = null,
     val title: String? = null,
     val artist: String? = null,
     val artworkUri: Uri? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val mediaId: String? = null,
     val currentIndex: Int = 0,
     val repeatMode: Int = Player.REPEAT_MODE_OFF
-)
-
-data class HomeUiState(
-    val suggestions: List<TrackItem> = emptyList(),
-    val isLoading: Boolean = false,
-    val error: String? = null
 )
 
 data class PlaybackProgress(val positionMs: Long = 0, val durationMs: Long = 0)
@@ -99,28 +102,15 @@ data class PlaybackProgress(val positionMs: Long = 0, val durationMs: Long = 0)
 @OptIn(UnstableApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val store = SavedTracksStore(app)
-    val savedTracks: StateFlow<List<TrackItem>> = store.tracks
+    private val library = (app as YtmApplication).library
 
     var query by mutableStateOf("")
 
     private val _search = MutableStateFlow(SearchUiState())
     val search: StateFlow<SearchUiState> = _search.asStateFlow()
 
-    val recent: StateFlow<List<TrackItem>> = RecentPlays.tracks
-
-    private val suggestions = SuggestionsRepository(app)
-    private val _home = MutableStateFlow(HomeUiState())
-    val home: StateFlow<HomeUiState> = _home.asStateFlow()
-    private var homeJob: Job? = null
-
     private val _player = MutableStateFlow(PlayerUiState())
     val player: StateFlow<PlayerUiState> = _player.asStateFlow()
-
-    /** Codec and bitrate of the song playing, once known (not for songs played from downloads). */
-    val streamInfo: StateFlow<String?> = combine(_player, StreamResolver.labels) { p, labels ->
-        p.mediaId?.let(labels::get)?.takeIf { it.isNotBlank() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     private val _messages = MutableSharedFlow<String>(
         extraBufferCapacity = 4,
@@ -130,17 +120,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settings = Settings(app)
     private val stateStore = PlaybackStateStore(app)
-    private val _quality = MutableStateFlow(settings.quality)
-    val quality: StateFlow<AudioQuality> = _quality.asStateFlow()
-
-    private val _cacheBytes = MutableStateFlow(0L)
-    val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
-
-    /** Polls only while the UI is collecting. */
+    /** Polls only while the UI is collecting, and half as often while paused. */
     val progress: StateFlow<PlaybackProgress> = flow {
         while (true) {
             emit(currentProgress())
-            delay(500)
+            delay(if (controller?.isPlaying == true) 500 else 1000)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), PlaybackProgress())
 
@@ -162,9 +146,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The service resets the timer when it fires. A field: prefs hold listeners weakly. */
     private val settingsListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            _sleepMinutes.value = settings.sleepMinutes
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == Settings.KEY_SLEEP) _sleepMinutes.value = settings.sleepMinutes
         }
+
+    private val historyStore = SearchHistoryStore(app)
+    private val _history = MutableStateFlow<List<String>>(emptyList())
+    val history: StateFlow<List<String>> = _history.asStateFlow()
+
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+    private var suggestJob: Job? = null
+
+    private val _artist = MutableStateFlow<ArtistUiState?>(null)
+    val artist: StateFlow<ArtistUiState?> = _artist.asStateFlow()
+    private var artistJob: Job? = null
 
     private var searchJob: Job? = null
     private var moreJob: Job? = null
@@ -199,13 +195,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        RecentPlays.load(app)
         settings.observe(settingsListener)
+        viewModelScope.launch { _history.value = withContext(Dispatchers.IO) { historyStore.load() } }
         viewModelScope.launch {
-            store.load() // first, or the empty list would delete every download
-            combine(store.tracks, _offline) { tracks, enabled -> tracks to enabled }
+            library.ensureMigrated() // first, or the empty list would delete every download
+            combine(library.saved, _offline) { tracks, enabled -> tracks to enabled }
+                .distinctUntilChanged()
                 .collect { (tracks, enabled) ->
-                    OfflineDownloads.sync(getApplication(), tracks, enabled, settings.quality)
+                    OfflineDownloads.sync(getApplication(), tracks, enabled)
                 }
         }
         connectController()
@@ -237,12 +234,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncPlayerState(p: Player) {
         val meta = p.mediaMetadata
         _player.value = PlayerUiState(
+            track = p.currentMediaItem?.toTrackItem(),
             title = meta.title?.toString(),
             artist = meta.artist?.toString(),
             artworkUri = meta.artworkUri,
             isPlaying = p.isPlaying,
             isBuffering = p.playWhenReady && p.playbackState == Player.STATE_BUFFERING,
-            mediaId = p.currentMediaItem?.mediaId,
             currentIndex = p.currentMediaItemIndex,
             repeatMode = p.repeatMode
         )
@@ -250,9 +247,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Search -------------------------------------------------------------------------
 
+    /** Typing: show suggestions once the user pauses for a moment. */
+    fun onQueryChange(text: String) {
+        query = text
+        suggestJob?.cancel()
+        val q = text.trim()
+        if (q.isEmpty()) {
+            _suggestions.value = emptyList()
+            return
+        }
+        suggestJob = viewModelScope.launch {
+            delay(250)
+            _suggestions.value = YtmRepository.suggestions(q)
+        }
+    }
+
+    /** Runs a search for a history entry or suggestion the user picked. */
+    fun searchFor(text: String) {
+        query = text
+        search()
+    }
+
+    fun removeHistory(entry: String) = updateHistory(SearchHistory.remove(_history.value, entry))
+
+    fun clearHistory() = updateHistory(emptyList())
+
+    private fun updateHistory(list: List<String>) {
+        _history.value = list
+        viewModelScope.launch(Dispatchers.IO) { historyStore.save(list) }
+    }
+
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return
+        suggestJob?.cancel()
+        _suggestions.value = emptyList()
+        updateHistory(SearchHistory.add(_history.value, q))
         // A newer search always wins; an older, slower one must never overwrite it
         searchJob?.cancel()
         moreJob?.cancel()
@@ -299,104 +329,71 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- Home ---------------------------------------------------------------------------
+    // ---- Artist pages ---------------------------------------------------------------------
 
-    /** Suggestions from recent plays; cheap when the plays haven't changed since last time. */
-    fun refreshSuggestions(force: Boolean = false) {
-        if (homeJob?.isActive == true) return
-        val history = RecentPlays.tracks.value
-        if (history.isEmpty()) {
-            _home.value = HomeUiState()
-            return
-        }
-        homeJob = viewModelScope.launch {
-            _home.update { it.copy(isLoading = true, error = null) }
+    fun openArtist(credit: String) {
+        val name = ArtistFilter.primary(credit)
+        if (name.isBlank()) return
+        artistJob?.cancel()
+        _artist.value = ArtistUiState(name)
+        artistJob = viewModelScope.launch {
             try {
-                val list = suggestions.load(
-                    history, savedTracks.value.mapTo(HashSet()) { it.url }, settings.skipVideos, force
-                )
-                _home.value = HomeUiState(suggestions = list)
+                var page = YtmRepository.searchSongs(name)
+                var songs = ArtistFilter.byArtist(page.tracks, name)
+                var pages = 1
+                // Results mix in other artists, so look a little deeper for enough songs
+                while (songs.size < 15 && pages < 3) {
+                    val next = page.next ?: break
+                    page = YtmRepository.searchMore(name, next)
+                    songs = (songs + ArtistFilter.byArtist(page.tracks, name)).distinctBy { it.url }
+                    pages++
+                }
+                updateArtist(name) { it.copy(tracks = songs, next = page.next, isLoading = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _home.update { it.copy(isLoading = false, error = friendlyError(e)) }
+                updateArtist(name) { it.copy(isLoading = false, error = friendlyError(e)) }
             }
         }
     }
 
-    fun clearHistory() {
-        RecentPlays.clear(getApplication())
-        suggestions.clear()
-        _home.value = HomeUiState()
-        _messages.tryEmit("Listening history cleared.")
-    }
-
-    // ---- Library ------------------------------------------------------------------------
-
-    fun toggleSaved(track: TrackItem) {
-        viewModelScope.launch { store.toggle(track) }
-    }
-
-    fun exportLibrary(uri: Uri) {
-        viewModelScope.launch {
-            val tracks = savedTracks.value
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!
-                        .use { it.write(LibraryJson.export(tracks).toByteArray()) }
-                }.isSuccess
+    fun loadMoreArtist() {
+        val state = _artist.value ?: return
+        val page = state.next ?: return
+        if (state.isLoading || state.isLoadingMore) return
+        val name = state.name
+        artistJob = viewModelScope.launch {
+            updateArtist(name) { it.copy(isLoadingMore = true) }
+            try {
+                val more = YtmRepository.searchMore(name, page)
+                val songs = ArtistFilter.byArtist(more.tracks, name)
+                updateArtist(name) {
+                    it.copy(
+                        tracks = (it.tracks + songs).distinctBy { t -> t.url },
+                        next = more.next,
+                        isLoadingMore = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateArtist(name) { it.copy(isLoadingMore = false, next = null) }
+                _messages.tryEmit(friendlyError(e))
             }
-            _messages.tryEmit(if (ok) "Exported ${tracks.size} songs." else "Export failed.")
         }
     }
 
-    fun importLibrary(uri: Uri) {
-        viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) {
-                runCatching {
-                    getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
-                        // Guard against picking a huge unrelated file
-                        val out = ByteArrayOutputStream()
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            require(out.size() <= MAX_IMPORT_BYTES)
-                        }
-                        LibraryJson.parseImport(out.toString("UTF-8"))
-                    }
-                }.getOrNull()
-            }
-            _messages.tryEmit(
-                if (tracks == null) "That file isn't a YTM Lite library."
-                else "Imported ${store.merge(tracks)} new songs."
-            )
-        }
+    /** Changes the open artist page, unless the user has moved on to another one. */
+    private fun updateArtist(name: String, change: (ArtistUiState) -> ArtistUiState) {
+        _artist.update { current -> if (current != null && current.name == name) change(current) else current }
+    }
+
+    fun closeArtist() {
+        artistJob?.cancel()
+        _artist.value = null
     }
 
     // ---- Settings and cache -------------------------------------------------------------
-
-    fun setQuality(value: AudioQuality) {
-        settings.quality = value
-        _quality.value = value
-    }
-
-    fun refreshCacheSize() {
-        viewModelScope.launch {
-            _cacheBytes.value = withContext(Dispatchers.IO) { AudioCache.get(getApplication()).cacheSpace }
-        }
-    }
-
-    fun clearCache() {
-        // Keep every cached copy of the song that is loaded in the player
-        val keepPrefix = controller?.currentMediaItem?.mediaId
-            ?.let { CacheKeys.of(it, _quality.value).substringBeforeLast('|') + "|" }
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { AudioCache.clear(getApplication(), keepPrefix) }
-            refreshCacheSize()
-        }
-    }
 
     fun setAutoplay(value: Boolean) {
         settings.autoplay = value
@@ -489,6 +486,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (startIndex !in tracks.indices) return
         stateStore.radio = radio // before the items reach the service
+        // Start looking up the stream now: the player would only begin once its queue is set
+        val first = tracks[startIndex].url
+        viewModelScope.launch(Dispatchers.IO) {
+            if (AudioCache.offlineKey(getApplication(), first) == null) {
+                runCatching { StreamResolver.resolve(first) }
+            }
+        }
         c.setMediaItems(tracks.map { it.toMediaItem() }, startIndex, 0L)
         c.prepare()
         c.play()
@@ -531,10 +535,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         is ReCaptchaException ->
             "YouTube is rate-limiting requests. Try again in a few minutes."
         else -> e.message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
-    }
-
-    private companion object {
-        const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
     }
 
     override fun onCleared() {
