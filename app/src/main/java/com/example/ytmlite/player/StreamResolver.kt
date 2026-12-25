@@ -4,14 +4,20 @@ import com.example.ytmlite.data.YtmRepository
 import com.example.ytmlite.network.OkHttpDownloader
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.IOException
 
 /** Glue between the YouTube extractor and the player's data source. */
 object StreamResolver {
 
-    private val cache = StreamUrlCache { trackUrl ->
-        val streamUrl = try {
-            YtmRepository.resolveAudioUrl(trackUrl)
+    private val cache = StreamUrlCache { key ->
+        val quality = AudioQuality.fromName(key.substringBefore(' '))
+        val trackUrl = key.substringAfter(' ')
+        val audio = try {
+            YtmRepository.resolveAudio(trackUrl, quality)
         } catch (e: IOException) {
             throw e
         } catch (e: InterruptedException) {
@@ -20,16 +26,29 @@ object StreamResolver {
             // ExoPlayer only retries IOExceptions; extractor failures are usually transient
             throw IOException("${e.javaClass.simpleName}: ${e.message}", e)
         }
+        rememberLabel(trackUrl, audio.label)
         ResolvedStream(
-            url = streamUrl,
-            userAgent = userAgentFor(streamUrl),
-            expiresAtMs = StreamUrlCache.computeExpiry(streamUrl, System.currentTimeMillis())
+            url = audio.url,
+            userAgent = userAgentFor(audio.url),
+            expiresAtMs = StreamUrlCache.computeExpiry(audio.url, System.currentTimeMillis()),
+            label = audio.label
         )
     }
 
-    fun resolve(trackUrl: String): ResolvedStream = cache.get(trackUrl)
+    private val _labels = MutableStateFlow<Map<String, String>>(emptyMap())
 
-    fun invalidate(trackUrl: String) = cache.invalidate(trackUrl)
+    /** Stream description per track URL, for the most recently resolved songs. */
+    val labels: StateFlow<Map<String, String>> = _labels.asStateFlow()
+
+    private fun rememberLabel(trackUrl: String, label: String) {
+        _labels.update { (it - trackUrl + (trackUrl to label)).entries.toList().takeLast(32).associate { e -> e.key to e.value } }
+    }
+
+    fun resolve(trackUrl: String, quality: AudioQuality): ResolvedStream =
+        cache.get("${quality.name} $trackUrl")
+
+    fun invalidate(trackUrl: String, quality: AudioQuality) =
+        cache.invalidate("${quality.name} $trackUrl")
 
     /**
      * googlevideo only serves a stream to the client type that created it (the `c=` query

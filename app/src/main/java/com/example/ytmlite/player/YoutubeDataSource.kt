@@ -32,13 +32,14 @@ class YoutubeDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val trackUrl = dataSpec.uri.toString()
         if (!StreamResolverPatterns.isWatchUrl(trackUrl)) throw IOException("Not a YouTube track")
+        val quality = CacheKeys.qualityOf(dataSpec.key)
         uri = dataSpec.uri
         transferInitializing(dataSpec)
 
         val chunked = ChunkedStreamReader(
             transport = ::request,
-            resolve = { StreamResolver.resolve(trackUrl) },
-            invalidate = { StreamResolver.invalidate(trackUrl) },
+            resolve = { StreamResolver.resolve(trackUrl, quality) },
+            invalidate = { StreamResolver.invalidate(trackUrl, quality) },
             style = preferredStyle
         )
         val length = chunked.open(

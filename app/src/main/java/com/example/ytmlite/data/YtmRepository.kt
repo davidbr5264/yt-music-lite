@@ -1,6 +1,6 @@
 package com.example.ytmlite.data
 
-import kotlinx.coroutines.CancellationException
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
@@ -9,11 +9,12 @@ import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
-import com.example.ytmlite.player.BestAudio
+import com.example.ytmlite.player.AudioQuality
 import com.example.ytmlite.player.CacheKeys
 
 data class TrackItem(
@@ -24,44 +25,20 @@ data class TrackItem(
     val durationSeconds: Long
 )
 
+/** A playable audio URL and a short description of the stream behind it. */
+data class ResolvedAudio(val url: String, val label: String)
+
 /** One page of search results; [next] is null when there is nothing more to load. */
 data class SearchPage(val tracks: List<TrackItem>, val next: Page?)
 
 object YtmRepository {
 
-    private const val FIRST_PAGE_TTL_MS = 10 * 60 * 1000L
-
     private val SONG_FILTER = listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
 
-    /** First pages stay valid for a few minutes: reopening an artist should cost no data. */
-    private val firstPages = LruMap<String, Pair<Long, SearchPage>>(20)
-    private val songLookups = LruMap<String, List<TrackItem>>(200)
-    private val suggestionCache = LruMap<String, List<String>>(60)
-
     suspend fun searchSongs(query: String): SearchPage = withContext(Dispatchers.IO) {
-        val key = query.trim().lowercase()
-        firstPages[key]?.let { (time, page) ->
-            if (System.currentTimeMillis() - time < FIRST_PAGE_TTL_MS) return@withContext page
-        }
         val extractor = ServiceList.YouTube.getSearchExtractor(query.trim(), SONG_FILTER, "")
         extractor.fetchPage()
-        toSearchPage(extractor.initialPage).also { firstPages[key] = System.currentTimeMillis() to it }
-    }
-
-    /** Search suggestions while typing. Failures just mean no suggestions. */
-    suspend fun suggestions(query: String): List<String> = withContext(Dispatchers.IO) {
-        val key = query.trim().lowercase()
-        suggestionCache[key]?.let { return@withContext it }
-        try {
-            ServiceList.YouTube.suggestionExtractor.suggestionList(query.trim())
-                .filter { it.isNotBlank() }
-                .take(8)
-                .also { suggestionCache[key] = it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
+        toSearchPage(extractor.initialPage)
     }
 
     /** Next page of the same query (the official NewPipe approach: no fetchPage needed). */
@@ -70,28 +47,33 @@ object YtmRepository {
         toSearchPage(extractor.getPage(page))
     }
 
-    /** Blocking: first page of song results, for matching videos to songs. */
-    fun findSongs(query: String): List<TrackItem> {
-        val key = query.trim().lowercase()
-        songLookups[key]?.let { return it } // autoplay keeps meeting the same videos
-        val extractor = ServiceList.YouTube.getSearchExtractor(query.trim(), SONG_FILTER, "")
-        extractor.fetchPage()
-        return toSearchPage(extractor.initialPage).tracks.also { songLookups[key] = it }
-    }
-
-    /** Blocking: songs from YouTube's mix for [trackUrl], used by autoplay. */
-    fun relatedSongs(trackUrl: String): List<TrackItem> {
+    /**
+     * Blocking: songs related to [trackUrl], used by autoplay. With [songsOnly], music videos
+     * are left out: YouTube Music says which entries are songs; if that lookup fails, the
+     * ordinary mix is filtered by title instead.
+     */
+    fun relatedSongs(trackUrl: String, songsOnly: Boolean): List<TrackItem> {
         val id = CacheKeys.videoId(trackUrl)
+        if (songsOnly) {
+            val songs = runCatching { MusicRadio.songs(id) }
+                .onFailure { Log.w("YtmRepository", "YouTube Music lookup failed", it) }
+                .getOrDefault(emptyList())
+                .filter { isSongLength(it.durationSeconds) && CacheKeys.videoId(it.url) != id }
+            if (songs.isNotEmpty()) return songs
+        }
         val extractor = ServiceList.YouTube
             .getPlaylistExtractor("https://www.youtube.com/watch?v=$id&list=RD$id")
         extractor.fetchPage()
         return extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
             // Skip shorts, live streams and hour-long compilations
-            .filter { it.duration in 60..900 && CacheKeys.videoId(it.url) != id }
+            .filter { isSongLength(it.duration) && CacheKeys.videoId(it.url) != id }
             .map(::toTrack)
+            .filter { !songsOnly || !MusicRadio.looksLikeVideo(it.title, it.artist) }
             .distinctBy { it.url }
     }
+
+    private fun isSongLength(seconds: Long) = seconds in 60..900
 
     private fun toTrack(item: StreamInfoItem) = TrackItem(
         url = item.url,
@@ -120,10 +102,10 @@ object YtmRepository {
     }
 
     /**
-     * Blocking: extracts the directly playable audio URL with the highest bitrate. Called from the
+     * Blocking: extracts a directly playable audio URL for [quality]. Called from the
      * player's loader thread via [com.example.ytmlite.player.StreamResolver] (which caches it).
      */
-    fun resolveAudioUrl(trackUrl: String): String {
+    fun resolveAudio(trackUrl: String, quality: AudioQuality): ResolvedAudio {
         val extractor = ServiceList.YouTube.getStreamExtractor(trackUrl)
         extractor.fetchPage()
 
@@ -139,10 +121,31 @@ object YtmRepository {
             .filter { it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }
             .ifEmpty { candidates }
 
-        return BestAudio.pick(
+        val picked = quality.pick(
             original,
-            kbps = { it.averageBitrate },
-            preferred = { it.format == MediaFormat.M4A }
-        )!!.content
+            kbps = ::kbpsOf,
+            preferred = {
+                if (quality == AudioQuality.NORMAL) it.format == MediaFormat.M4A else isOpus(it)
+            }
+        )!!
+        return ResolvedAudio(picked.content, describe(picked))
+    }
+
+    private fun isOpus(s: AudioStream) =
+        s.format == MediaFormat.WEBMA_OPUS || s.format == MediaFormat.OPUS
+
+    /** The average bitrate, or the stream's own bitrate (bits/s) when YouTube omits the average. */
+    private fun kbpsOf(s: AudioStream): Int =
+        if (s.averageBitrate > 0) s.averageBitrate else s.bitrate / 1000
+
+    /** For the player screen, e.g. "Opus 160 kbps". */
+    private fun describe(s: AudioStream): String {
+        val codec = when {
+            isOpus(s) -> "Opus"
+            s.format == MediaFormat.M4A -> "AAC"
+            else -> s.format?.getName().orEmpty()
+        }
+        val kbps = kbpsOf(s).takeIf { it > 0 }?.let { "$it kbps" }.orEmpty()
+        return "$codec $kbps".trim()
     }
 }

@@ -38,7 +38,7 @@ object OfflineDownloads {
     val status: StateFlow<String> = _status.asStateFlow()
 
     /** Call from the main thread whenever the library or the setting changes. */
-    fun sync(context: Context, saved: List<TrackItem>, enabled: Boolean) {
+    fun sync(context: Context, saved: List<TrackItem>, enabled: Boolean, quality: AudioQuality) {
         val app = context.applicationContext
         val previous = job
         previous?.cancel()
@@ -48,8 +48,7 @@ object OfflineDownloads {
             val offline = AudioCache.offline(app)
             val wanted = if (enabled) saved.map { CacheKeys.prefix(it.url) }.toSet() else emptySet()
             offline.keys.toList()
-                // Also drops lower-quality copies from older versions: they are fetched again as best
-                .filter { key -> key.substringBeforeLast('|') + "|" !in wanted || !CacheKeys.isCurrent(key) }
+                .filter { key -> key.substringBeforeLast('|') + "|" !in wanted }
                 .forEach { offline.removeResource(it) }
             if (!enabled) {
                 _status.value = ""
@@ -63,7 +62,7 @@ object OfflineDownloads {
                 if (AudioCache.offlineKey(app, track.url) != null) continue
                 _status.value = "Downloading: $done of ${saved.size} saved songs ready"
                 try {
-                    download(app, track.url, CacheKeys.of(track.url))
+                    download(app, track.url, CacheKeys.of(track.url, quality))
                     done++
                     failuresInARow = 0
                 } catch (e: Exception) {
@@ -78,11 +77,16 @@ object OfflineDownloads {
 
     private fun CoroutineScope.download(context: Context, url: String, key: String) {
         val offline = AudioCache.offline(context)
+        // Reuse what playback already cached, without adding to that cache
+        val cached = CacheDataSource.Factory()
+            .setCache(AudioCache.get(context))
+            .setCacheWriteDataSinkFactory(null)
+            .setUpstreamDataSourceFactory(
+                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline, AudioCache.get(context)))
+            )
         val source = CacheDataSource.Factory()
             .setCache(offline)
-            .setUpstreamDataSourceFactory(
-                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline))
-            )
+            .setUpstreamDataSourceFactory(cached)
             .createDataSourceForDownloading()
         val spec = DataSpec.Builder().setUri(Uri.parse(url)).setKey(key).build()
         val current = CacheWriter(source, spec, null, null)

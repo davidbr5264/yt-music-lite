@@ -3,14 +3,6 @@ package com.example.ytmlite
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
-import androidx.compose.ui.focus.onFocusChanged
-import com.example.ytmlite.data.SearchHistory
-import com.example.ytmlite.ui.ArtistUiState
 import com.example.ytmlite.data.Settings as AppSettings
 import androidx.media3.common.Player
 import androidx.compose.foundation.selection.toggleable
@@ -35,6 +27,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,6 +53,8 @@ import coil3.compose.AsyncImage
 import com.example.ytmlite.data.TrackItem
 import com.example.ytmlite.ui.MainViewModel
 import com.example.ytmlite.ui.PlaybackProgress
+import com.example.ytmlite.player.AudioCache
+import com.example.ytmlite.player.AudioQuality
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -66,6 +62,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipPrevious
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+
+private const val TAB_HOME = 4
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,19 +99,14 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var searchFocused by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(TAB_HOME) }
     var askedForNotifications by rememberSaveable { mutableStateOf(false) }
 
     val search by vm.search.collectAsStateWithLifecycle()
     val savedTracks by vm.savedTracks.collectAsStateWithLifecycle()
-    val artist by vm.artist.collectAsStateWithLifecycle()
-    val history by vm.history.collectAsStateWithLifecycle()
-    val suggestions by vm.suggestions.collectAsStateWithLifecycle()
+    val streamInfo by vm.streamInfo.collectAsStateWithLifecycle()
     val player by vm.player.collectAsStateWithLifecycle()
     val savedUrls = remember(savedTracks) { savedTracks.mapTo(HashSet()) { it.url } }
-
-    BackHandler(enabled = artist != null) { vm.closeArtist() }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbarHostState.showSnackbar(it) }
@@ -144,7 +137,7 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                 if (player.title != null) {
                     MiniPlayerBar(
                         title = player.title.orEmpty(),
-                        artist = player.artist.orEmpty(),
+                        artist = listOfNotNull(player.artist?.ifBlank { null }, streamInfo).joinToString(" • "),
                         artworkUri = player.artworkUri,
                         isPlaying = player.isPlaying,
                         isBuffering = player.isBuffering,
@@ -157,26 +150,32 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                 }
                 NavigationBar {
                     NavigationBarItem(
+                        selected = selectedTab == TAB_HOME,
+                        onClick = { selectedTab = TAB_HOME },
+                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        label = { Text("Home") }
+                    )
+                    NavigationBarItem(
                         selected = selectedTab == 0,
-                        onClick = { selectedTab = 0; vm.closeArtist() },
+                        onClick = { selectedTab = 0 },
                         icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                         label = { Text("Search") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1; vm.closeArtist() },
+                        onClick = { selectedTab = 1 },
                         icon = { Icon(Icons.Default.Favorite, contentDescription = "Saved") },
-                        label = { Text("Saved (${savedTracks.size})") }
+                        label = { Text("Saved (${savedTracks.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
-                        onClick = { selectedTab = 3; vm.closeArtist() },
+                        onClick = { selectedTab = 3 },
                         icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
                         label = { Text("Queue") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
-                        onClick = { selectedTab = 2; vm.closeArtist() },
+                        onClick = { selectedTab = 2 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Settings") }
                     )
@@ -190,22 +189,13 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            val openArtist = artist
-            if (openArtist != null) {
-                ArtistScreen(
-                    state = openArtist,
-                    savedUrls = savedUrls,
-                    vm = vm,
-                    onBack = vm::closeArtist,
-                    onPlay = { tracks, index -> play(tracks, index) }
-                )
+            if (selectedTab == TAB_HOME) {
+                HomeScreen(vm, savedUrls) { tracks, index -> play(tracks, index) }
             } else if (selectedTab == 0) {
                 OutlinedTextField(
                     value = vm.query,
-                    onValueChange = vm::onQueryChange,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { searchFocused = it.isFocused },
+                    onValueChange = { vm.query = it },
+                    modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Search songs on YouTube Music...") },
                     singleLine = true,
                     trailingIcon = {
@@ -225,19 +215,6 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (searchFocused) {
-                    SuggestionPanel(
-                        query = vm.query,
-                        history = history,
-                        suggestions = suggestions,
-                        onPick = {
-                            focusManager.clearFocus()
-                            vm.searchFor(it)
-                        },
-                        onRemove = vm::removeHistory,
-                        onClear = vm::clearHistory
-                    )
-                } else {
                 if (search.isLoading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Spacer(modifier = Modifier.height(8.dp))
@@ -266,10 +243,8 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                         onTrackClick = { index -> play(search.results, index, fromSearch = true) },
                         onToggleSave = vm::toggleSaved,
                         onPlayNext = vm::playNext,
-                        onAddToQueue = vm::addToQueue,
-                        onArtistClick = vm::openArtist
+                        onAddToQueue = vm::addToQueue
                     )
-                }
                 }
             } else if (selectedTab == 3) {
                 QueueScreen(vm)
@@ -288,159 +263,9 @@ fun YtmLiteApp(vm: MainViewModel = viewModel()) {
                         onTrackClick = { index -> play(savedTracks, index) },
                         onToggleSave = vm::toggleSaved,
                         onPlayNext = vm::playNext,
-                        onAddToQueue = vm::addToQueue,
-                        onArtistClick = vm::openArtist
+                        onAddToQueue = vm::addToQueue
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackSubtitle(track: TrackItem, onArtistClick: (String) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = track.artist,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .clickable(enabled = track.artist.isNotBlank()) { onArtistClick(track.artist) }
-                .padding(vertical = 3.dp)
-        )
-        if (track.durationSeconds > 0) {
-            Text(
-                text = " • ${formatTime(track.durationSeconds)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArtistScreen(
-    state: ArtistUiState,
-    savedUrls: Set<String>,
-    vm: MainViewModel,
-    onBack: () -> Unit,
-    onPlay: (List<TrackItem>, Int) -> Unit
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-        }
-        Text(
-            text = state.name,
-            style = MaterialTheme.typography.titleLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-    if (state.isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    state.error?.let {
-        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-    }
-    if (state.tracks.isNotEmpty()) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(vertical = 8.dp)
-        ) {
-            Button(onClick = { onPlay(state.tracks, 0) }) { Text("Play all") }
-            OutlinedButton(onClick = { onPlay(state.tracks.shuffled(), 0) }) { Text("Shuffle") }
-        }
-    } else if (!state.isLoading && state.error == null) {
-        EmptyHint("No songs found for ${state.name}.")
-    }
-    TrackList(
-        tracks = state.tracks,
-        savedUrls = savedUrls,
-        hasMore = state.next != null,
-        isLoadingMore = state.isLoadingMore,
-        onLoadMore = vm::loadMoreArtist,
-        onTrackClick = { index -> onPlay(state.tracks, index) },
-        onToggleSave = vm::toggleSaved,
-        onPlayNext = vm::playNext,
-        onAddToQueue = vm::addToQueue,
-        onArtistClick = vm::openArtist
-    )
-}
-
-@Composable
-private fun SuggestionPanel(
-    query: String,
-    history: List<String>,
-    suggestions: List<String>,
-    onPick: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onClear: () -> Unit
-) {
-    val typed = query.trim()
-    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-        if (typed.isEmpty()) {
-            if (history.isEmpty()) {
-                item {
-                    Text(
-                        "Your recent searches will appear here.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 16.dp)
-                    )
-                }
-            } else {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Recent searches", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = onClear) { Text("Clear") }
-                    }
-                }
-                items(history) { SuggestionRow(it, true, onPick, onRemove) }
-            }
-        } else {
-            val rows = SearchHistory.merge(SearchHistory.matching(history, typed), suggestions)
-            items(rows) { text ->
-                SuggestionRow(text, history.any { it.equals(text, ignoreCase = true) }, onPick, onRemove)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SuggestionRow(
-    text: String,
-    fromHistory: Boolean,
-    onPick: (String) -> Unit,
-    onRemove: (String) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPick(text) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = if (fromHistory) Icons.Default.History else Icons.Default.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-        )
-        if (fromHistory) {
-            IconButton(onClick = { onRemove(text) }) {
-                Icon(Icons.Default.Close, contentDescription = "Remove from history")
             }
         }
     }
@@ -467,8 +292,7 @@ private fun TrackList(
     onTrackClick: (Int) -> Unit,
     onToggleSave: (TrackItem) -> Unit,
     onPlayNext: (TrackItem) -> Unit,
-    onAddToQueue: (TrackItem) -> Unit,
-    onArtistClick: (String) -> Unit
+    onAddToQueue: (TrackItem) -> Unit
 ) {
     val listState = rememberLazyListState()
 
@@ -489,48 +313,14 @@ private fun TrackList(
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         itemsIndexed(tracks, key = { _, item -> item.url }) { index, track ->
-            val isSaved = track.url in savedUrls
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onTrackClick(index) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = track.thumbnailUrl.ifBlank { null },
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    TrackSubtitle(track, onArtistClick)
-                }
-                IconButton(onClick = { onToggleSave(track) }) {
-                    Icon(
-                        imageVector = if (isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = if (isSaved) "Remove from saved" else "Save track",
-                        tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OverflowMenu(
-                    listOf(
-                        "Play next" to { onPlayNext(track) },
-                        "Add to queue" to { onAddToQueue(track) }
-                    )
-                )
-            }
+            TrackRow(
+                track = track,
+                isSaved = track.url in savedUrls,
+                onClick = { onTrackClick(index) },
+                onToggleSave = { onToggleSave(track) },
+                onPlayNext = { onPlayNext(track) },
+                onAddToQueue = { onAddToQueue(track) }
+            )
         }
         if (isLoadingMore) {
             item(key = "loading_more") {
@@ -538,6 +328,133 @@ private fun TrackList(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackRow(
+    track: TrackItem,
+    isSaved: Boolean,
+    onClick: () -> Unit,
+    onToggleSave: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = track.thumbnailUrl.ifBlank { null },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = formatSubtitle(track.artist, track.durationSeconds),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = { onToggleSave() }) {
+            Icon(
+                imageVector = if (isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = if (isSaved) "Remove from saved" else "Save track",
+                tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        OverflowMenu(
+            listOf(
+                "Play next" to { onPlayNext() },
+                "Add to queue" to { onAddToQueue() }
+            )
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String, action: (@Composable () -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        action?.invoke()
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    vm: MainViewModel,
+    savedUrls: Set<String>,
+    onPlay: (List<TrackItem>, Int) -> Unit
+) {
+    val recent by vm.recent.collectAsStateWithLifecycle()
+    val home by vm.home.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.refreshSuggestions() }
+
+    if (recent.isEmpty()) {
+        EmptyHint("Play a few songs and suggestions based on them will show up here.")
+        return
+    }
+    val lastPlayed = remember(recent) { recent.take(5) }
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item(key = "recent_title") { SectionTitle("Recently played") }
+        itemsIndexed(lastPlayed, key = { _, t -> "r:" + t.url }) { index, track ->
+            TrackRow(
+                track = track,
+                isSaved = track.url in savedUrls,
+                onClick = { onPlay(lastPlayed, index) },
+                onToggleSave = { vm.toggleSaved(track) },
+                onPlayNext = { vm.playNext(track) },
+                onAddToQueue = { vm.addToQueue(track) }
+            )
+        }
+        item(key = "suggested_title") {
+            SectionTitle("Suggested for you") {
+                IconButton(onClick = { vm.refreshSuggestions(force = true) }, enabled = !home.isLoading) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh suggestions")
+                }
+            }
+        }
+        if (home.isLoading) {
+            item(key = "suggested_loading") { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+        }
+        home.error?.let { err ->
+            item(key = "suggested_error") {
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        itemsIndexed(home.suggestions, key = { _, t -> "s:" + t.url }) { index, track ->
+            TrackRow(
+                track = track,
+                isSaved = track.url in savedUrls,
+                onClick = { onPlay(home.suggestions, index) },
+                onToggleSave = { vm.toggleSaved(track) },
+                onPlayNext = { vm.playNext(track) },
+                onAddToQueue = { vm.addToQueue(track) }
+            )
         }
     }
 }
@@ -643,10 +560,13 @@ private fun SeekBar(progress: StateFlow<PlaybackProgress>, onSeek: (Long) -> Uni
 
 @Composable
 private fun SettingsScreen(vm: MainViewModel) {
+    val quality by vm.quality.collectAsStateWithLifecycle()
+    val cacheBytes by vm.cacheBytes.collectAsStateWithLifecycle()
     val autoplay by vm.autoplay.collectAsStateWithLifecycle()
     val skipVideos by vm.skipVideos.collectAsStateWithLifecycle()
     val offlineSaved by vm.offlineSaved.collectAsStateWithLifecycle()
     val offlineStatus by vm.offlineStatus.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.refreshCacheSize() }
 
     val exporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -656,12 +576,30 @@ private fun SettingsScreen(vm: MainViewModel) {
     ) { uri -> uri?.let(vm::importLibrary) }
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("Audio quality", style = MaterialTheme.typography.titleMedium)
+        AudioQuality.values().forEach { option ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = option == quality, onClick = { vm.setQuality(option) })
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(selected = option == quality, onClick = null)
+                Column(modifier = Modifier.padding(start = 12.dp)) {
+                    Text(option.label)
+                    Text(option.description, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Text("Applies from the next song.", style = MaterialTheme.typography.bodySmall)
+
         Spacer(Modifier.height(24.dp))
         Text("Playback", style = MaterialTheme.typography.titleMedium)
         SwitchRow("Autoplay related songs when the queue ends", autoplay, vm::setAutoplay)
-        SwitchRow("Skip music videos", skipVideos, vm::setSkipVideos)
+        SwitchRow("Skip music videos in related songs", skipVideos, vm::setSkipVideos)
         Text(
-            "Songs added automatically are swapped for their song version, or left out.",
+            "Affects songs added from now on. Songs you pick yourself always play.",
             style = MaterialTheme.typography.bodySmall
         )
         SwitchRow("Keep saved songs offline", offlineSaved, vm::setOfflineSaved)
@@ -669,6 +607,19 @@ private fun SettingsScreen(vm: MainViewModel) {
             offlineStatus.ifEmpty { "Downloads use data and storage. Turning this off deletes them." },
             style = MaterialTheme.typography.bodySmall
         )
+
+        Spacer(Modifier.height(24.dp))
+        Text("Audio cache", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "${cacheBytes / (1024 * 1024)} MB of ${AudioCache.MAX_BYTES / (1024 * 1024)} MB used",
+            style = MaterialTheme.typography.bodySmall
+        )
+        OutlinedButton(onClick = vm::clearCache) { Text("Clear cache") }
+
+        Spacer(Modifier.height(24.dp))
+        Text("Listening history", style = MaterialTheme.typography.titleMedium)
+        Text("Used for the suggestions on the home screen.", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = vm::clearHistory) { Text("Clear history") }
 
         Spacer(Modifier.height(24.dp))
         Text("Library", style = MaterialTheme.typography.titleMedium)
@@ -773,7 +724,13 @@ private fun QueueScreen(vm: MainViewModel) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    TrackSubtitle(track, vm::openArtist)
+                    Text(
+                        formatSubtitle(track.artist, track.durationSeconds),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 OverflowMenu(
                     listOf(
@@ -796,3 +753,9 @@ private fun sleepLabel(minutes: Int): String = when (minutes) {
 private fun formatTime(totalSeconds: Long): String =
     String.format(Locale.ROOT, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 
+private fun formatSubtitle(artist: String, durationSeconds: Long): String {
+    if (durationSeconds <= 0) return artist
+    val mins = durationSeconds / 60
+    val secs = durationSeconds % 60
+    return String.format(Locale.ROOT, "%s • %d:%02d", artist, mins, secs)
+}

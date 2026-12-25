@@ -1,8 +1,6 @@
 package com.example.ytmlite.player
 
 import android.content.Intent
-import androidx.media3.exoplayer.DefaultLoadControl
-import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import com.example.ytmlite.data.YtmRepository
 import com.example.ytmlite.data.TrackItem
@@ -14,7 +12,6 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import java.io.File
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -32,6 +29,7 @@ import androidx.media3.session.MediaSessionService
 import com.example.ytmlite.R
 import com.example.ytmlite.YtmApplication
 import com.example.ytmlite.data.PlaybackStateStore
+import com.example.ytmlite.data.RecentPlays
 import com.example.ytmlite.data.Settings
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -49,7 +47,8 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             savePosition()
             checkSleepTimer() // the delayed callback can be late if the CPU slept
-            handler.postDelayed(this, 15_000) // every write is a disk write
+            recordPlayIfListened()
+            handler.postDelayed(this, 5_000)
         }
     }
 
@@ -57,6 +56,7 @@ class PlaybackService : MediaSessionService() {
     private val settingsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
+                Settings.KEY_QUALITY -> applyQuality()
                 Settings.KEY_SLEEP -> applySleepTimer()
                 Settings.KEY_AUTOPLAY -> extendQueueIfNeeded()
             }
@@ -64,11 +64,9 @@ class PlaybackService : MediaSessionService() {
 
     /** Slow network work: stream lookups ahead of time and autoplay suggestions. */
     private val background = Executors.newSingleThreadExecutor()
-    /** Separate, so a long related-songs lookup never delays preparing the next song. */
-    private val related = Executors.newSingleThreadExecutor()
-    private val songSearches = Executors.newFixedThreadPool(4)
     private var extending = false
     private var released = false
+    private var lastRecordedId: String? = null
 
     /** elapsedRealtime at which to pause, or 0. */
     private var sleepAtMs = 0L
@@ -86,31 +84,27 @@ class PlaybackService : MediaSessionService() {
         settings = Settings(this)
         stateStore = PlaybackStateStore(this)
 
-        // Saved songs that were downloaded play from disk; everything else streams
+        // Downloaded songs, then the disk cache, then YouTube
+        val cache = AudioCache.get(this)
         val offline = AudioCache.offline(this)
+        val cachedSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(
+                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(cache, offline))
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(offline)
-            .setUpstreamDataSourceFactory(
-                YoutubeDataSource.Factory(YtmApplication.okHttpClient, listOf(offline))
-            )
+            .setUpstreamDataSourceFactory(cachedSource)
             .setCacheWriteDataSinkFactory(null) // only OfflineDownloads writes here
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
-        // Streaming no longer fills a disk cache: remove what earlier versions left behind
-        background.execute { File(cacheDir, "audio").deleteRecursively() }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // Start sooner, and download in bursts so the radio can sleep in between
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 1_000, 2_500)
-            .build()
-
         player = ExoPlayer.Builder(this)
-            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -134,17 +128,13 @@ class PlaybackService : MediaSessionService() {
     /** Loads the last queue without preparing it: no network until the user presses play. */
     private fun restoreQueue() {
         val saved = stateStore.load() ?: return
-        player.setMediaItems(playable(saved.queue), saved.index, saved.positionMs)
+        player.setMediaItems(saved.queue.map { playable(it) }, saved.index, saved.positionMs)
     }
 
-    /** Queue entries with their cache keys: the downloaded copy where there is one. */
-    private fun playable(tracks: List<TrackItem>): List<MediaItem> {
-        // Without downloads there is nothing to look up (and no disk to wait for)
-        val downloaded = if (settings.offlineSaved) AudioCache.offlineKeys(this) else emptyMap()
-        return tracks.map {
-            it.toMediaItem(downloaded[CacheKeys.prefix(it.url)] ?: CacheKeys.of(it.url))
-        }
-    }
+    /** A queue entry with its cache key: the downloaded copy if there is one. */
+    private fun playable(track: TrackItem): MediaItem = track.toMediaItem(
+        AudioCache.offlineKey(this, track.url) ?: CacheKeys.of(track.url, settings.quality)
+    )
 
     /** Headset "play" may only start the app when there is a queue to resume. */
     private fun setResumable(resumable: Boolean) {
@@ -181,11 +171,11 @@ class PlaybackService : MediaSessionService() {
         if (index == C.INDEX_UNSET) return
         val item = player.getMediaItemAt(index)
         val key = item.localConfiguration?.customCacheKey ?: return
-        if (AudioCache.offline(this).isComplete(key)) return
+        if (AudioCache.offline(this).isComplete(key) || AudioCache.get(this).isComplete(key)) return
         val url = item.mediaId
         background.execute {
             // A failure here is harmless: playback resolves again and reports it
-            runCatching { StreamResolver.resolve(url) }
+            runCatching { StreamResolver.resolve(url, CacheKeys.qualityOf(key)) }
         }
     }
 
@@ -203,15 +193,10 @@ class PlaybackService : MediaSessionService() {
             if (player.currentMediaItemIndex != player.mediaItemCount - 1) return
         }
         val filter = radio?.let { TitleFilter(it.query, it.seedTitle) }
-        val wanted = if (startingRadio) 20 else 10
-        val songsOnly = settings.skipVideos
         extending = true
-        this.related.execute {
-            val found = runCatching {
-                val mix = YtmRepository.relatedSongs(seed)
-                // A few spares, as some will already be queued or filtered out
-                if (songsOnly) toSongs(mix, wanted + 4) else mix
-            }
+        val songsOnly = settings.skipVideos
+        background.execute {
+            val related = runCatching { YtmRepository.relatedSongs(seed, songsOnly) }
                 .onFailure { Log.w("PlaybackService", "Related songs lookup failed", it) }
                 .getOrDefault(emptyList())
             handler.post {
@@ -224,40 +209,29 @@ class PlaybackService : MediaSessionService() {
                 }
                 val queued = List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() }
                 val urls = queued.map { it.url }.toSet()
-                var fresh = found.filter { it.url !in urls }
+                var fresh = related.filter { it.url !in urls }
                 if (filter != null) {
                     val titles = queued.map { TitleFilter.core(it.title) }.toSet()
                     fresh = fresh
-                        .filter { filter.allows(it.title, it.artist) && TitleFilter.core(it.title) !in titles }
+                        .filter { filter.allows(it.title) && TitleFilter.core(it.title) !in titles }
                         .distinctBy { TitleFilter.core(it.title) }
                 }
-                fresh = fresh.take(wanted)
+                fresh = fresh.take(if (startingRadio) 20 else 10)
                 if (fresh.isEmpty()) return@post
                 if (startingRadio) stateStore.radio = radio?.copy(pending = false)
                 val ended = player.playbackState == Player.STATE_ENDED
-                player.addMediaItems(playable(fresh))
+                player.addMediaItems(fresh.map { playable(it) })
                 if (ended) player.seekToNextMediaItem()
             }
         }
     }
 
-    /** Blocking: swaps each video for its song version, dropping those without one. */
-    private fun toSongs(videos: List<TrackItem>, limit: Int): List<TrackItem> {
-        val songs = LinkedHashMap<String, TrackItem>()
-        for (batch in videos.chunked(4)) {
-            if (songs.size >= limit) break
-            val searches = batch.map { video ->
-                Callable {
-                    runCatching {
-                        SongMatcher.match(video, YtmRepository.findSongs(SongMatcher.query(video)))
-                    }.getOrNull()
-                }
-            }
-            songSearches.invokeAll(searches).forEach { result ->
-                result.get()?.let { songs[it.url] = it }
-            }
-        }
-        return songs.values.toList()
+    /** A song joins the history once it has really been listened to, not on a quick skip. */
+    private fun recordPlayIfListened() {
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId == lastRecordedId || player.currentPosition < 20_000) return
+        lastRecordedId = item.mediaId
+        RecentPlays.record(this, item.toTrackItem())
     }
 
     private fun savePosition() {
@@ -270,6 +244,20 @@ class PlaybackService : MediaSessionService() {
         setResumable(player.mediaItemCount > 0)
         stateStore.saveQueue(List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() })
         savePosition()
+    }
+
+    /** New quality applies to every song except the one playing (switching it mid-way would break it). */
+    private fun applyQuality() {
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val current = player.currentMediaItemIndex
+        fun rekey(from: Int, to: Int) {
+            if (from >= to) return
+            val items = (from until to).map { playable(player.getMediaItemAt(it).toTrackItem()) }
+            player.replaceMediaItems(from, to, items)
+        }
+        rekey(current + 1, count)
+        rekey(0, current)
     }
 
     private inner class PersistenceListener : Player.Listener {
@@ -344,6 +332,7 @@ class PlaybackService : MediaSessionService() {
             val unreadable = error.errorCode in 3000..3999
             if (unreadable) {
                 player.currentMediaItem?.localConfiguration?.customCacheKey?.let {
+                    AudioCache.get(this@PlaybackService).removeResource(it)
                     AudioCache.offline(this@PlaybackService).removeResource(it)
                 }
             }
@@ -375,7 +364,7 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: List<MediaItem>
         ): ListenableFuture<List<MediaItem>> {
-            return Futures.immediateFuture(playable(mediaItems.map { it.toTrackItem() }))
+            return Futures.immediateFuture(mediaItems.map { playable(it.toTrackItem()) })
         }
 
         /** Play pressed on a headset or in system controls after the app was closed. */
@@ -387,7 +376,7 @@ class PlaybackService : MediaSessionService() {
                 ?: return Futures.immediateFailedFuture(UnsupportedOperationException())
             return Futures.immediateFuture(
                 MediaSession.MediaItemsWithStartPosition(
-                    playable(saved.queue), saved.index, saved.positionMs
+                    saved.queue.map(::playable), saved.index, saved.positionMs
                 )
             )
         }
@@ -408,8 +397,6 @@ class PlaybackService : MediaSessionService() {
         released = true
         handler.removeCallbacksAndMessages(null)
         background.shutdownNow()
-        related.shutdownNow()
-        songSearches.shutdownNow()
         settings.stopObserving(settingsListener)
         savePosition()
         mediaSession?.run {

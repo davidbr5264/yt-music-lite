@@ -8,9 +8,8 @@ class TitleFilter(query: String, seedTitle: String) {
     private val query = normalize(query)
     private val seed = core(seedTitle)
 
-    /** [artist] is ignored at the start of a title, as in "Artist - Song". */
-    fun allows(title: String, artist: String = ""): Boolean {
-        val words = " ${normalize(title).removePrefix(normalize(artist) + " ")} "
+    fun allows(title: String): Boolean {
+        val words = " ${normalize(title)} "
         if (query.length >= 2 && " $query " in words) return false
         if (seed.isEmpty()) return true
         // A one-word title such as "Love" must not ban every title containing that word
