@@ -59,10 +59,13 @@ class SuggestionsRepository(context: Context) {
 
     fun clear() = prefs.edit().clear().apply()
 
-    private fun readCache(): List<TrackItem> = try {
-        LibraryJson.fromArray(JSONArray(prefs.getString("tracks", null) ?: return emptyList()))
-    } catch (e: JSONException) {
-        emptyList()
+    private fun readCache(): List<TrackItem> {
+        val raw = prefs.getString("tracks", null) ?: return emptyList()
+        return try {
+            LibraryJson.fromArray(JSONArray(raw))
+        } catch (e: JSONException) {
+            emptyList()
+        }
     }
 
     private companion object {
