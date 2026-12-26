@@ -84,12 +84,12 @@ internal fun SearchScreen(
         ) {
             FilterChip(
                 selected = vm.searchKind == SearchKind.Songs,
-                onClick = { vm.setSearchKind(SearchKind.Songs) },
+                onClick = { vm.selectSearchKind(SearchKind.Songs) },
                 label = { Text("Songs") }
             )
             FilterChip(
                 selected = vm.searchKind == SearchKind.Albums,
-                onClick = { vm.setSearchKind(SearchKind.Albums) },
+                onClick = { vm.selectSearchKind(SearchKind.Albums) },
                 label = { Text("Albums") }
             )
         }

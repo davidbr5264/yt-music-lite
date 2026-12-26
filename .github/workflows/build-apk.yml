@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces a build that is still running for the same branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,7 +33,7 @@ jobs:
           java-version: 17
 
       - name: Setup Gradle (caching + wrapper validation)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # Secrets go through env vars, never interpolated into the script text.
       - name: Decode keystore (if configured)
@@ -40,14 +45,12 @@ jobs:
             echo "::warning::KEYSTORE_BASE64 is not set - the APK will be UNSIGNED and cannot be installed."
           fi
 
-      - name: Unit tests
-        run: bash ./gradlew testReleaseUnitTest --no-daemon
-
-      - name: Build release APK
-        run: bash ./gradlew assembleRelease -PversionCode=${{ github.run_number }} --no-daemon
+      # One invocation: Gradle configures the project once and shares the work between both
+      - name: Unit tests and release APK
+        run: bash ./gradlew testReleaseUnitTest assembleRelease -PversionCode=${{ github.run_number }} --no-daemon
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ytm-lite-release
           path: app/build/outputs/apk/release/*.apk

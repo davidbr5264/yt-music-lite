@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.1
+
+- Fixed the release build: `setSearchKind` clashed with the generated property setter.
+- Artist pages show the first songs at once while looking for more.
+- Stream lookup locks are released after use.
+- CI runs tests and the release build in one Gradle call, cancels superseded runs and uses
+  Node 24 actions.
+
 ## 1.12.0
 
 ### Audio quality

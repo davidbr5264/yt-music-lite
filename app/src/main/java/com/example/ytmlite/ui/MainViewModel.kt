@@ -372,7 +372,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Switches between song and album results, searching again if they are out of date. */
-    fun setSearchKind(kind: SearchKind) {
+    fun selectSearchKind(kind: SearchKind) {
         if (kind == searchKind) return
         searchKind = kind
         val q = query.trim()
@@ -467,15 +467,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Results mix in other artists, so look a little deeper for enough songs
                 while (songs.size < 15 && pages < 3) {
                     val next = page.next ?: break
+                    // Show what is there already; the flag also holds back scroll paging meanwhile
+                    if (songs.isNotEmpty()) {
+                        updateArtist(name) { it.copy(tracks = songs, isLoading = false, isLoadingMore = true) }
+                    }
                     page = YtmRepository.searchMore(name, next)
                     songs = (songs + ArtistFilter.byArtist(page.tracks, name)).distinctBy { it.url }
                     pages++
                 }
-                updateArtist(name) { it.copy(tracks = songs, next = page.next, isLoading = false) }
+                updateArtist(name) {
+                    it.copy(tracks = songs, next = page.next, isLoading = false, isLoadingMore = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateArtist(name) { it.copy(isLoading = false, error = friendlyError(e)) }
+                // A failed deeper look keeps the songs already on screen
+                updateArtist(name) {
+                    it.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (it.tracks.isEmpty()) friendlyError(e) else null
+                    )
+                }
             }
         }
     }

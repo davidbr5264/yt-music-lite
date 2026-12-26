@@ -39,11 +39,15 @@ class StreamUrlCache(
     fun get(trackUrl: String): ResolvedStream {
         cached(trackUrl)?.let { return it }
         val lock = locks.computeIfAbsent(trackUrl) { Any() }
-        synchronized(lock) {
-            cached(trackUrl)?.let { return it } // another thread may have finished meanwhile
-            val fresh = fetch(trackUrl)
-            cache[trackUrl] = fresh
-            return fresh
+        try {
+            synchronized(lock) {
+                cached(trackUrl)?.let { return it } // another thread may have finished meanwhile
+                val fresh = fetch(trackUrl)
+                cache[trackUrl] = fresh
+                return fresh
+            }
+        } finally {
+            locks.remove(trackUrl, lock) // or one lock per song ever played stays in memory
         }
     }
 
