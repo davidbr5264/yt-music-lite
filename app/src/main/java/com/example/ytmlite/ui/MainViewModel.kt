@@ -19,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import com.example.ytmlite.data.AlbumItem
 import com.example.ytmlite.data.SearchHistory
 import com.example.ytmlite.data.SearchHistoryStore
 import com.example.ytmlite.data.Settings
@@ -72,13 +73,36 @@ data class SearchUiState(
     val hasMore: Boolean get() = next != null
 }
 
+enum class SearchKind { Songs, Albums }
+
+data class AlbumSearchUiState(
+    val lastQuery: String = "",
+    val albums: List<AlbumItem> = emptyList(),
+    val next: Page? = null,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val error: String? = null
+)
+
+data class AlbumUiState(
+    val album: AlbumItem,
+    val tracks: List<TrackItem> = emptyList(),
+    val isLoading: Boolean = true,
+    val error: String? = null
+)
+
 data class ArtistUiState(
     val name: String,
     val tracks: List<TrackItem> = emptyList(),
     val next: Page? = null,
     val isLoading: Boolean = true,
     val isLoadingMore: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** Loaded only when the Albums tab is opened. */
+    val albums: List<AlbumItem> = emptyList(),
+    val albumsLoaded: Boolean = false,
+    val albumsLoading: Boolean = false,
+    val albumsError: String? = null
 )
 
 data class PlayerUiState(
@@ -90,7 +114,9 @@ data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val currentIndex: Int = 0,
-    val repeatMode: Int = Player.REPEAT_MODE_OFF
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    /** The stream being played, such as "Opus \u2022 160 kbps"; empty when not known. */
+    val qualityLabel: String = ""
 )
 
 data class PlaybackProgress(val positionMs: Long = 0, val durationMs: Long = 0)
@@ -161,6 +187,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _artist = MutableStateFlow<ArtistUiState?>(null)
     val artist: StateFlow<ArtistUiState?> = _artist.asStateFlow()
     private var artistJob: Job? = null
+
+    var searchKind by mutableStateOf(SearchKind.Songs)
+        private set
+    private val _albumSearch = MutableStateFlow(AlbumSearchUiState())
+    val albumSearch: StateFlow<AlbumSearchUiState> = _albumSearch.asStateFlow()
+    private var albumSearchJob: Job? = null
+    private var albumMoreJob: Job? = null
+
+    private val _album = MutableStateFlow<AlbumUiState?>(null)
+    val album: StateFlow<AlbumUiState?> = _album.asStateFlow()
+    private var albumJob: Job? = null
 
     private var searchJob: Job? = null
     private var moreJob: Job? = null
@@ -241,7 +278,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             isPlaying = p.isPlaying,
             isBuffering = p.playWhenReady && p.playbackState == Player.STATE_BUFFERING,
             currentIndex = p.currentMediaItemIndex,
-            repeatMode = p.repeatMode
+            repeatMode = p.repeatMode,
+            qualityLabel = p.currentMediaItem?.mediaId?.let(StreamResolver::label).orEmpty()
         )
     }
 
@@ -283,6 +321,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestJob?.cancel()
         _suggestions.value = emptyList()
         updateHistory(SearchHistory.add(_history.value, q))
+        if (searchKind == SearchKind.Albums) {
+            searchAlbums(q)
+            return
+        }
         // A newer search always wins; an older, slower one must never overwrite it
         searchJob?.cancel()
         moreJob?.cancel()
@@ -329,11 +371,92 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Switches between song and album results, searching again if they are out of date. */
+    fun setSearchKind(kind: SearchKind) {
+        if (kind == searchKind) return
+        searchKind = kind
+        val q = query.trim()
+        val loaded = if (kind == SearchKind.Songs) _search.value.lastQuery else _albumSearch.value.lastQuery
+        if (q.isNotEmpty() && loaded != q) search()
+    }
+
+    private fun searchAlbums(q: String) {
+        albumSearchJob?.cancel()
+        albumMoreJob?.cancel()
+        albumSearchJob = viewModelScope.launch {
+            _albumSearch.update { it.copy(isLoading = true, isLoadingMore = false, error = null) }
+            try {
+                val page = YtmRepository.searchAlbums(q)
+                _albumSearch.value = AlbumSearchUiState(lastQuery = q, albums = page.albums, next = page.next)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _albumSearch.update { it.copy(isLoading = false, error = friendlyError(e)) }
+            }
+        }
+    }
+
+    fun loadMoreAlbums() {
+        val state = _albumSearch.value
+        val page = state.next ?: return
+        if (state.isLoading || state.isLoadingMore) return
+        val q = state.lastQuery
+        albumMoreJob = viewModelScope.launch {
+            _albumSearch.update { it.copy(isLoadingMore = true) }
+            try {
+                val more = YtmRepository.searchMoreAlbums(q, page)
+                _albumSearch.update { current ->
+                    if (current.lastQuery != q) {
+                        current
+                    } else {
+                        current.copy(
+                            albums = (current.albums + more.albums).distinctBy { it.url },
+                            next = more.next,
+                            isLoadingMore = false
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _albumSearch.update { it.copy(isLoadingMore = false, next = null) }
+                _messages.tryEmit(friendlyError(e))
+            }
+        }
+    }
+
+    // ---- Album pages ----------------------------------------------------------------------
+
+    fun openAlbum(album: AlbumItem) {
+        albumJob?.cancel()
+        _album.value = AlbumUiState(album)
+        albumJob = viewModelScope.launch {
+            try {
+                val tracks = YtmRepository.albumTracks(album)
+                updateAlbum(album.url) { it.copy(tracks = tracks, isLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateAlbum(album.url) { it.copy(isLoading = false, error = friendlyError(e)) }
+            }
+        }
+    }
+
+    private fun updateAlbum(url: String, change: (AlbumUiState) -> AlbumUiState) {
+        _album.update { cur -> if (cur != null && cur.album.url == url) change(cur) else cur }
+    }
+
+    fun closeAlbum() {
+        albumJob?.cancel()
+        _album.value = null
+    }
+
     // ---- Artist pages ---------------------------------------------------------------------
 
     fun openArtist(credit: String) {
         val name = ArtistFilter.primary(credit)
         if (name.isBlank()) return
+        closeAlbum()
         artistJob?.cancel()
         _artist.value = ArtistUiState(name)
         artistJob = viewModelScope.launch {
@@ -383,12 +506,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Called when the artist page's Albums tab is first shown. */
+    fun loadArtistAlbums() {
+        val state = _artist.value ?: return
+        if (state.albumsLoaded || state.albumsLoading) return
+        val name = state.name
+        viewModelScope.launch {
+            updateArtist(name) { it.copy(albumsLoading = true, albumsError = null) }
+            try {
+                val page = YtmRepository.searchAlbums(name)
+                val albums = ArtistFilter.albumsBy(page.albums, name)
+                updateArtist(name) { it.copy(albums = albums, albumsLoaded = true, albumsLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateArtist(name) { it.copy(albumsLoading = false, albumsError = friendlyError(e)) }
+            }
+        }
+    }
+
     /** Changes the open artist page, unless the user has moved on to another one. */
     private fun updateArtist(name: String, change: (ArtistUiState) -> ArtistUiState) {
         _artist.update { current -> if (current != null && current.name == name) change(current) else current }
     }
 
     fun closeArtist() {
+        closeAlbum()
         artistJob?.cancel()
         _artist.value = null
     }

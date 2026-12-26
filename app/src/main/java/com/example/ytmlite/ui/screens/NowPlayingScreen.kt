@@ -146,6 +146,14 @@ internal fun NowPlayingScreen(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+            if (player.qualityLabel.isNotEmpty()) {
+                Text(
+                    player.qualityLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
             SeekBar(progress, actions.onSeek, modifier = Modifier)

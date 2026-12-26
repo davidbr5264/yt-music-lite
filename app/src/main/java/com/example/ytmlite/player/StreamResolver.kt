@@ -1,5 +1,6 @@
 package com.example.ytmlite.player
 
+import com.example.ytmlite.data.LruMap
 import com.example.ytmlite.data.YtmRepository
 import com.example.ytmlite.network.OkHttpDownloader
 import org.schabi.newpipe.extractor.NewPipe
@@ -9,9 +10,12 @@ import java.io.IOException
 /** Glue between the YouTube extractor and the player's data source. */
 object StreamResolver {
 
+    /** Kept after the URL itself expires, so the label stays while a song is playing. */
+    private val labels = LruMap<String, String>(64)
+
     private val cache = StreamUrlCache { trackUrl ->
-        val streamUrl = try {
-            YtmRepository.resolveAudioUrl(trackUrl)
+        val choice = try {
+            YtmRepository.chooseAudio(trackUrl)
         } catch (e: IOException) {
             throw e
         } catch (e: InterruptedException) {
@@ -20,12 +24,17 @@ object StreamResolver {
             // ExoPlayer only retries IOExceptions; extractor failures are usually transient
             throw IOException("${e.javaClass.simpleName}: ${e.message}", e)
         }
+        labels[trackUrl] = choice.label
         ResolvedStream(
-            url = streamUrl,
-            userAgent = userAgentFor(streamUrl),
-            expiresAtMs = StreamUrlCache.computeExpiry(streamUrl, System.currentTimeMillis())
+            url = choice.url,
+            userAgent = userAgentFor(choice.url),
+            expiresAtMs = StreamUrlCache.computeExpiry(choice.url, System.currentTimeMillis()),
+            label = choice.label
         )
     }
+
+    /** What is being streamed for [trackUrl], once it has been looked up; null before that. */
+    fun label(trackUrl: String): String? = labels[trackUrl]
 
     fun resolve(trackUrl: String): ResolvedStream = cache.get(trackUrl)
 

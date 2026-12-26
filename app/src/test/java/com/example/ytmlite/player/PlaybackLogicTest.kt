@@ -129,4 +129,14 @@ class PlaybackLogicTest {
         assertEquals(emptyList<TrackItem>(), LibraryJson.parseImport("""[{"url":"file:///etc/x","title":"t"}]"""))
         assertNull(LibraryJson.parseImport("not json"))
     }
+
+    @Test fun streamLabelNamesCodecAndBitrate() {
+        assertEquals("Opus \u2022 160 kbps", AudioLabel.of("Opus", 160))
+        assertEquals("AAC", AudioLabel.of("AAC", -1))
+    }
+
+    @Test fun opusWinsATieAgainstAac() {
+        val streams = listOf(160 to "aac", 160 to "opus", 128 to "opus")
+        assertEquals(160 to "opus", BestAudio.pick(streams, { it.first }, { it.second == "opus" }))
+    }
 }

@@ -11,6 +11,11 @@ object BestAudio {
     }
 }
 
+/** Text such as "Opus \u2022 160 kbps" shown on the Now Playing screen. */
+object AudioLabel {
+    fun of(codec: String, kbps: Int): String = if (kbps > 0) "$codec \u2022 $kbps kbps" else codec
+}
+
 /** Keys of downloaded songs: the video ID plus the format they were saved in. */
 object CacheKeys {
     private val VIDEO_ID = Regex("(?:[?&]v=|youtu\\.be/)([A-Za-z0-9_-]{11})")

@@ -46,6 +46,7 @@ import com.example.ytmlite.data.TrackItem
 import com.example.ytmlite.ui.components.AddToPlaylistDialog
 import com.example.ytmlite.ui.components.MiniPlayerBar
 import com.example.ytmlite.ui.components.TrackActions
+import com.example.ytmlite.ui.screens.AlbumScreen
 import com.example.ytmlite.ui.screens.ArtistScreen
 import com.example.ytmlite.ui.screens.NowPlayingActions
 import com.example.ytmlite.ui.screens.NowPlayingScreen
@@ -79,6 +80,7 @@ fun YtmLiteApp(
     val queue by vm.queue.collectAsStateWithLifecycle()
     val sleepMinutes by vm.sleepMinutes.collectAsStateWithLifecycle()
     val artist by vm.artist.collectAsStateWithLifecycle()
+    val album by vm.album.collectAsStateWithLifecycle()
     val saved by library.saved.collectAsStateWithLifecycle()
     val playlists by library.playlists.collectAsStateWithLifecycle()
     val savedUrls = remember(saved) { saved.orEmpty().mapTo(HashSet()) { it.url } }
@@ -127,6 +129,7 @@ fun YtmLiteApp(
 
     // Registered last, so it wins over the playlist's back handler; Now Playing sits above both
     BackHandler(enabled = artist != null && !nowPlayingOpen) { vm.closeArtist() }
+    BackHandler(enabled = album != null && !nowPlayingOpen) { vm.closeAlbum() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -166,7 +169,17 @@ fun YtmLiteApp(
                     .padding(horizontal = 16.dp)
             ) {
                 val openArtist = artist
-                if (openArtist != null) {
+                val openAlbum = album
+                if (openAlbum != null) {
+                    AlbumScreen(
+                        state = openAlbum,
+                        savedUrls = savedUrls,
+                        actions = trackActions,
+                        onBack = vm::closeAlbum,
+                        onPlay = { tracks, index -> play(tracks, index) },
+                        onSaveAsPlaylist = { library.createPlaylist(openAlbum.album.title, openAlbum.tracks) }
+                    )
+                } else if (openArtist != null) {
                     ArtistScreen(
                         state = openArtist,
                         savedUrls = savedUrls,

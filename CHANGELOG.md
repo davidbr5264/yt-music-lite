@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.12.0
+
+### Audio quality
+- Decoding now produces 32-bit float audio where the device supports it (it was 16-bit before),
+  and a decoder that fails to start falls back to the next one.
+- Stream choice is unchanged in principle (highest bitrate: Opus ~160 kbps, else AAC 128 kbps),
+  but at equal bitrate Opus is now preferred over AAC.
+- The Now Playing screen shows the stream in use, for example "Opus \u2022 160 kbps".
+
+### Tests
+- New tests for the stream label.
+
+## 1.11.0
+
+### Album pages
+- Search has Songs and Albums chips. Opening an album shows its songs in order, with Play,
+  Shuffle and Save as playlist; tapping the album's artist opens the artist page.
+- Artist pages have Songs and Albums tabs. Albums are only fetched when that tab is opened.
+
+### Performance
+- Queue changes are written to storage once per burst (autoplay, shuffle, several adds) instead
+  of on every change; a pending write is flushed when the service stops.
+- Row menus are built only while a menu is open, instead of for every row on screen.
+- Album search pages and album song lists are remembered for 10 minutes.
+
+### Tests
+- New tests for album filtering and artist-name cleanup.
+
 ## 1.10.0
 
 ### Artist pages

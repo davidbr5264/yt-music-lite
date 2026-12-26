@@ -41,13 +41,19 @@ internal fun EmptyHint(text: String) {
 
 @Composable
 internal fun OverflowMenu(actions: MenuItems) {
+    OverflowMenu(items = { actions })
+}
+
+/** [items] is only called while the menu is open, so closed rows build no menu at all. */
+@Composable
+internal fun OverflowMenu(items: () -> MenuItems) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = "More options")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            actions.forEach { (label, action) ->
+            items().forEach { (label, action) ->
                 DropdownMenuItem(text = { Text(label) }, onClick = {
                     open = false
                     action()

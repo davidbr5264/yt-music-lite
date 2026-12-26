@@ -35,4 +35,20 @@ class SearchFeaturesTest {
         assertNull(m["b"])
         assertEquals(1, m["a"])
     }
+
+    @Test fun artistAlbumsAreFilteredByArtist() {
+        val albums = listOf(
+            AlbumItem("u1", "Lover", "Taylor Swift", ""),
+            AlbumItem("u2", "Tribute to Swift", "Cover Stars", ""),
+            AlbumItem("u3", "Duets", "Taylor Swift & Friends", "")
+        )
+        assertEquals(listOf("Lover", "Duets"), ArtistFilter.albumsBy(albums, "Taylor Swift").map { it.title })
+    }
+
+    @Test fun topicChannelsLoseTheirSuffix() {
+        assertEquals("Taylor Swift", ArtistFilter.displayName("Taylor Swift - Topic", "x"))
+        assertEquals("Fallback", ArtistFilter.displayName(" - Topic", "Fallback"))
+        assertEquals("Fallback", ArtistFilter.displayName(null, "Fallback"))
+        assertEquals("Drake", ArtistFilter.displayName("Drake", "x"))
+    }
 }

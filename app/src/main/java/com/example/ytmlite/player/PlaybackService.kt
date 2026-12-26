@@ -2,6 +2,7 @@ package com.example.ytmlite.player
 
 import android.content.Intent
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import com.example.ytmlite.data.YtmRepository
@@ -109,7 +110,14 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(30_000, 120_000, 1_000, 2_500)
             .build()
 
-        player = ExoPlayer.Builder(this)
+        // Decode to 32-bit float where the device allows it: the decoder's default 16-bit output
+        // would be requantised (and loud Opus peaks clipped) before Android's own mixer. If a
+        // decoder cannot start, the next one is tried instead of failing.
+        val renderers = DefaultRenderersFactory(this)
+            .setEnableAudioFloatOutput(true)
+            .setEnableDecoderFallback(true)
+
+        player = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
@@ -264,8 +272,21 @@ class PlaybackService : MediaSessionService() {
         stateStore.savePosition(player.currentMediaItemIndex, position)
     }
 
+    private val saveQueueRunnable = Runnable { writeQueue() }
+    private var queueDirty = false
+
+    /** Many queue edits arrive in bursts (autoplay, shuffle, adding songs): write them once. */
     private fun saveQueue() {
         setResumable(player.mediaItemCount > 0)
+        queueDirty = true
+        handler.removeCallbacks(saveQueueRunnable)
+        handler.postDelayed(saveQueueRunnable, 400)
+    }
+
+    private fun writeQueue() {
+        handler.removeCallbacks(saveQueueRunnable)
+        if (!queueDirty) return
+        queueDirty = false
         stateStore.saveQueue(List(player.mediaItemCount) { player.getMediaItemAt(it).toTrackItem() })
         savePosition()
     }
@@ -396,6 +417,7 @@ class PlaybackService : MediaSessionService() {
 
     /** Swiping the app away while nothing is playing should not leave the service lingering. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        writeQueue()
         savePosition()
         if (!player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -403,6 +425,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        writeQueue() // a pending save must not be lost
         released = true
         handler.removeCallbacksAndMessages(null)
         background.shutdownNow()

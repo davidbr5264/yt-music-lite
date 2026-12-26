@@ -135,11 +135,13 @@ private fun TrackRow(
             )
         }
         OverflowMenu(
-            listOf(
-                "Play next" to { actions.onPlayNext(track) },
-                "Add to queue" to { actions.onAddToQueue(track) },
-                "Add to playlist\u2026" to { actions.onAddToPlaylist(track) }
-            ) + extraMenu
+            items = {
+                listOf(
+                    "Play next" to { actions.onPlayNext(track) },
+                    "Add to queue" to { actions.onAddToQueue(track) },
+                    "Add to playlist\u2026" to { actions.onAddToPlaylist(track) }
+                ) + extraMenu
+            }
         )
     }
 }

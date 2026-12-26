@@ -1,13 +1,17 @@
 package com.example.ytmlite.ui.screens
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,7 +29,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ytmlite.ui.AlbumSearchUiState
 import com.example.ytmlite.ui.MainViewModel
+import com.example.ytmlite.ui.SearchKind
+import com.example.ytmlite.ui.components.AlbumList
 import com.example.ytmlite.ui.components.EmptyHint
 import com.example.ytmlite.ui.components.SuggestionPanel
 import com.example.ytmlite.ui.components.TrackActions
@@ -40,6 +47,7 @@ internal fun SearchScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val search by vm.search.collectAsStateWithLifecycle()
+    val albumSearch by vm.albumSearch.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val suggestions by vm.suggestions.collectAsStateWithLifecycle()
     var focused by remember { mutableStateOf(false) }
@@ -51,7 +59,9 @@ internal fun SearchScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused },
-            placeholder = { Text("Search songs on YouTube Music...") },
+            placeholder = {
+                Text(if (vm.searchKind == SearchKind.Albums) "Search albums on YouTube Music..." else "Search songs on YouTube Music...")
+            },
             singleLine = true,
             trailingIcon = {
                 IconButton(onClick = {
@@ -68,6 +78,22 @@ internal fun SearchScreen(
             })
         )
 
+        Row(
+            modifier = Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = vm.searchKind == SearchKind.Songs,
+                onClick = { vm.setSearchKind(SearchKind.Songs) },
+                label = { Text("Songs") }
+            )
+            FilterChip(
+                selected = vm.searchKind == SearchKind.Albums,
+                onClick = { vm.setSearchKind(SearchKind.Albums) },
+                label = { Text("Albums") }
+            )
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         if (focused) {
@@ -82,6 +108,8 @@ internal fun SearchScreen(
                 onRemove = vm::removeHistory,
                 onClear = vm::clearHistory
             )
+        } else if (vm.searchKind == SearchKind.Albums) {
+            AlbumResults(albumSearch, vm)
         } else {
         if (search.isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -113,5 +141,28 @@ internal fun SearchScreen(
             )
         }
         }
+    }
+}
+
+@Composable
+private fun AlbumResults(state: AlbumSearchUiState, vm: MainViewModel) {
+    if (state.isLoading) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+    state.error?.let { err ->
+        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+    if (state.albums.isEmpty() && !state.isLoading && state.error == null && state.lastQuery.isNotEmpty()) {
+        EmptyHint("No albums found for \"${state.lastQuery}\".")
+    } else {
+        AlbumList(
+            albums = state.albums,
+            onAlbumClick = vm::openAlbum,
+            hasMore = state.next != null,
+            isLoadingMore = state.isLoadingMore,
+            onLoadMore = vm::loadMoreAlbums
+        )
     }
 }
